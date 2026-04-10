@@ -1,5 +1,4 @@
 'use client';
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type A = any;
 import { useEffect, useRef } from 'react';
 
@@ -69,7 +68,6 @@ export default function BacktestCharts({ candles, ema20, ema55, rsi, macdHist, m
       e55.setData(ema55 as A);
 
       const sorted = [...markers].sort((a, b) => a.time - b.time);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       if (sorted.length) cSeries.setMarkers(sorted as any);
 
       // ── MACD ─────────────────────────────────────────
@@ -112,7 +110,6 @@ export default function BacktestCharts({ candles, ema20, ema55, rsi, macdHist, m
           charts.forEach((tgt, ti) => {
             if (ti === si) return;
             if (!param.time) { tgt.clearCrosshairPosition(); return; }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
             tgt.setCrosshairPosition(0, param.time, syncSeries[ti] as any);
           });
         });

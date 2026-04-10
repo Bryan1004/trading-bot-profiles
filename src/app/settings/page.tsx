@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 interface Settings {
   botActive?: boolean;
   exchange?: string;
+  interval?: string;
   apiKey?: string;
   apiSecret?: string;
   tgToken?: string;
@@ -18,6 +19,7 @@ type ToastState = { msg: string; type: 'success' | 'error' } | null;
 export default function SettingsPage() {
   const [settings, setSettings] = useState<Settings>({
     exchange: 'binance',
+    interval: '1h',
     riskPct: 1,
     slPct: 2,
     cooldownBars: 3,
@@ -92,109 +94,161 @@ export default function SettingsPage() {
   return (
     <>
       <div className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="header-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
             <h2>设置</h2>
             <p>配置交易所 API、通知和风险参数</p>
           </div>
-          <button className="btn btn-primary" onClick={saveSettings} disabled={saving}>
-            {saving ? <><span className="spinner" /> 保存中</> : '💾 保存设置'}
-          </button>
         </div>
       </div>
 
-      {/* Exchange API */}
-      <div className="card section">
-        <div className="card-header">交易所 API</div>
-
-        <div className="form-group">
-          <label className="form-label">交易所</label>
-          <select className="form-select" value={settings.exchange} onChange={e => set('exchange', e.target.value)}>
-            <option value="binance">Binance</option>
-            <option value="okx">OKX</option>
-            <option value="bybit">Bybit</option>
-          </select>
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">API Key</label>
-          <div className="input-with-action">
-            <input
-              type={showKey ? 'text' : 'password'}
-              className="form-input form-input-mono"
-              placeholder="输入 API Key..."
-              value={settings.apiKey ?? ''}
-              onChange={e => set('apiKey', e.target.value)}
-            />
-            <button className="btn btn-outline" style={{ flexShrink: 0 }} onClick={() => setShowKey(v => !v)}>
-              {showKey ? '隐藏' : '显示'}
+      <div className="grid-2 section">
+        {/* Exchange API */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div className="card-header header-actions" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>交易所 API</span>
+            <button className="btn btn-primary" onClick={saveSettings} disabled={saving} style={{ padding: '4px 12px', fontSize: 13, height: 32 }}>
+              {saving ? <><span className="spinner" /> 保存中</> : '💾 保存配置'}
             </button>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">交易所</label>
+            <select className="form-select" value={settings.exchange} onChange={e => set('exchange', e.target.value)}>
+              <option value="binance">Binance</option>
+              <option value="okx">OKX</option>
+              <option value="bybit">Bybit</option>
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">API Key</label>
+            <div className="input-with-action">
+              <input
+                type={showKey ? 'text' : 'password'}
+                className="form-input form-input-mono"
+                placeholder="输入 API Key..."
+                value={settings.apiKey ?? ''}
+                onChange={e => set('apiKey', e.target.value)}
+              />
+              <button className="btn btn-outline" style={{ flexShrink: 0 }} onClick={() => setShowKey(v => !v)}>
+                {showKey ? '隐藏' : '显示'}
+              </button>
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">API Secret</label>
+            <div className="input-with-action">
+              <input
+                type={showSecret ? 'text' : 'password'}
+                className="form-input form-input-mono"
+                placeholder="输入 API Secret..."
+                value={settings.apiSecret ?? ''}
+                onChange={e => set('apiSecret', e.target.value)}
+              />
+              <button className="btn btn-outline" style={{ flexShrink: 0 }} onClick={() => setShowSecret(v => !v)}>
+                {showSecret ? '隐藏' : '显示'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ marginTop: 'auto', paddingTop: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: 'var(--bg-secondary)', borderRadius: 7, fontSize: 11, color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+              <span>🔒 凭证仅本地保存</span>
+            </div>
           </div>
         </div>
 
-        <div className="form-group">
-          <label className="form-label">API Secret</label>
-          <div className="input-with-action">
-            <input
-              type={showSecret ? 'text' : 'password'}
-              className="form-input form-input-mono"
-              placeholder="输入 API Secret..."
-              value={settings.apiSecret ?? ''}
-              onChange={e => set('apiSecret', e.target.value)}
-            />
-            <button className="btn btn-outline" style={{ flexShrink: 0 }} onClick={() => setShowSecret(v => !v)}>
-              {showSecret ? '隐藏' : '显示'}
+        {/* Telegram */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div className="card-header header-actions" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>TELEGRAM 通知</span>
+            <button className="btn btn-primary" onClick={saveSettings} disabled={saving} style={{ padding: '4px 12px', fontSize: 13, height: 32 }}>
+              {saving ? <><span className="spinner" /> 保存中</> : '💾 保存配置'}
             </button>
           </div>
-        </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: 'var(--bg-secondary)', borderRadius: 7, fontSize: 12, color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
-          <span>🔒</span>
-          API 凭证仅保存在本地服务器文件中，不会上传到任何外部服务。建议使用只读 API Key（不开启提现权限）。
+          <div className="form-group">
+            <label className="form-label">Bot Token</label>
+            <div className="input-with-action">
+              <input
+                type={showToken ? 'text' : 'password'}
+                className="form-input form-input-mono"
+                placeholder="1234567890:ABCdef..."
+                value={settings.tgToken ?? ''}
+                onChange={e => set('tgToken', e.target.value)}
+              />
+              <button className="btn btn-outline" style={{ flexShrink: 0 }} onClick={() => setShowToken(v => !v)}>
+                {showToken ? '隐藏' : '显示'}
+              </button>
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Chat ID</label>
+            <input
+              type="text"
+              className="form-input form-input-mono"
+              placeholder="-100123456789"
+              value={settings.tgChatId ?? ''}
+              onChange={e => set('tgChatId', e.target.value)}
+            />
+          </div>
+
+          <div style={{ marginTop: 'auto', paddingTop: 10 }}>
+            <button className="btn btn-outline" style={{ width: '100%', justifyContent: 'center' }} onClick={testTelegram} disabled={testing}>
+              {testing ? <><span className="spinner" /> 发送中...</> : '📨 发送测试消息'}
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Telegram */}
-      <div className="card section">
-        <div className="card-header">Telegram 通知</div>
-
-        <div className="form-group">
-          <label className="form-label">Bot Token</label>
-          <div className="input-with-action">
-            <input
-              type={showToken ? 'text' : 'password'}
-              className="form-input form-input-mono"
-              placeholder="1234567890:ABCdef..."
-              value={settings.tgToken ?? ''}
-              onChange={e => set('tgToken', e.target.value)}
-            />
-            <button className="btn btn-outline" style={{ flexShrink: 0 }} onClick={() => setShowToken(v => !v)}>
-              {showToken ? '隐藏' : '显示'}
+      <div className="grid-2 section">
+        {/* Strategy Params */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div className="card-header header-actions" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>策略参数</span>
+            <button className="btn btn-primary" onClick={saveSettings} disabled={saving} style={{ padding: '4px 12px', fontSize: 13, height: 32 }}>
+              {saving ? <><span className="spinner" /> 保存中</> : '💾 保存配置'}
             </button>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">实盘 K 线周期 (Timeframe)</label>
+            <select className="form-select" value={settings.interval ?? '1h'} onChange={e => set('interval', e.target.value)}>
+              <option value="15m">15m</option>
+              <option value="30m">30m</option>
+              <option value="1h">1H</option>
+              <option value="4h">4H</option>
+              <option value="1d">1D</option>
+            </select>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>建议在回测确认最佳周期后再进行修改</div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">冷却 K 线数量</label>
+            <input
+              type="number"
+              className="form-input"
+              min="0"
+              max="20"
+              value={settings.cooldownBars ?? 3}
+              onChange={e => set('cooldownBars', +e.target.value)}
+            />
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>每次交易后等待 N 根 K 线再开新仓</div>
           </div>
         </div>
 
-        <div className="form-group">
-          <label className="form-label">Chat ID</label>
-          <input
-            type="text"
-            className="form-input form-input-mono"
-            placeholder="-100123456789"
-            value={settings.tgChatId ?? ''}
-            onChange={e => set('tgChatId', e.target.value)}
-          />
-        </div>
+        {/* Risk Management */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div className="card-header header-actions" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>风险管控</span>
+            <button className="btn btn-primary" onClick={saveSettings} disabled={saving} style={{ padding: '4px 12px', fontSize: 13, height: 32 }}>
+              {saving ? <><span className="spinner" /> 保存中</> : '💾 保存配置'}
+            </button>
+          </div>
 
-        <button className="btn btn-outline" onClick={testTelegram} disabled={testing}>
-          {testing ? <><span className="spinner" /> 发送中...</> : '📨 发送测试消息'}
-        </button>
-      </div>
-
-      {/* Risk Parameters */}
-      <div className="card section">
-        <div className="card-header">风险参数</div>
-
-        <div className="form-row">
           <div className="form-group">
             <label className="form-label">单笔风险 (%)</label>
             <input
@@ -208,6 +262,7 @@ export default function SettingsPage() {
             />
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>建议不超过账户资金 2%</div>
           </div>
+
           <div className="form-group">
             <label className="form-label">止损比例 (%)</label>
             <input
@@ -221,19 +276,6 @@ export default function SettingsPage() {
             />
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>建议 1.5% ~ 2%</div>
           </div>
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">冷却 K 线数量</label>
-          <input
-            type="number"
-            className="form-input"
-            min="0"
-            max="20"
-            value={settings.cooldownBars ?? 3}
-            onChange={e => set('cooldownBars', +e.target.value)}
-          />
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>每次交易后等待 N 根 K 线再开新仓</div>
         </div>
       </div>
 

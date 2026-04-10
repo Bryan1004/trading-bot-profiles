@@ -25,8 +25,8 @@ function bybitSign(apiKey: string, apiSecret: string, params: Record<string, str
 }
 
 // ── 向指定 Bybit 域请求余额 ───────────────────────────────────────────────────
-async function fetchBybitBalance(baseUrl: string, apiKey: string, apiSecret: string) {
-  const params = { accountType: 'UNIFIED' };
+async function fetchBybitBalance(baseUrl: string, apiKey: string, apiSecret: string, accountType: string) {
+  const params = { accountType };
   const { timestamp, recvWindow, signature, queryString } = bybitSign(apiKey, apiSecret, params);
 
   const res = await fetch(
@@ -38,7 +38,6 @@ async function fetchBybitBalance(baseUrl: string, apiKey: string, apiSecret: str
         'X-BAPI-RECV-WINDOW': recvWindow,
         'X-BAPI-SIGN':        signature,
       },
-      // 5 秒超时
       signal: AbortSignal.timeout(5000),
     }
   );
@@ -66,29 +65,29 @@ export async function GET() {
   let lastError = '';
 
   for (const { url, label } of endpoints) {
-    let json: Record<string, unknown>;
-    try {
-      json = await fetchBybitBalance(url, apiKey, apiSecret);
-    } catch {
-      lastError = `连接 ${label} 环境超时`;
-      continue; // 超时 → 试下一个
+    let json: any = null;
+    let usedType = '';
+    
+    // 依次尝试 UNIFIED 和 CONTRACT 账户类型
+    for (const type of ['UNIFIED', 'CONTRACT']) {
+      try {
+        const attempt = await fetchBybitBalance(url, apiKey, apiSecret, type);
+        if (attempt.retCode === 0) {
+          json = attempt;
+          usedType = type;
+          break; 
+        }
+        // 如果是 API Key 错误，直接跳过此环境
+        if (INVALID_KEY_CODES.has(attempt.retCode)) {
+          lastError = `${label}: ${attempt.retMsg}`;
+          break;
+        }
+      } catch {
+        lastError = `连接 ${label} 环境超时`;
+      }
     }
 
-    const retCode = json.retCode as number;
-
-    // Key 无效 → 试下一个
-    if (INVALID_KEY_CODES.has(retCode)) {
-      lastError = `${label}: ${json.retMsg}`;
-      continue;
-    }
-
-    // 其他 Bybit 错误（签名错误 / 权限不足 etc）→ 直接返回
-    if (retCode !== 0) {
-      return NextResponse.json(
-        { error: `Bybit ${label}: ${json.retMsg} (code ${retCode})` },
-        { status: 400 }
-      );
-    }
+    if (!json) continue;
 
     // ── 成功，解析数据 ──────────────────────────────────────────────────────
     const result  = json.result as Record<string, unknown>;
@@ -96,7 +95,11 @@ export async function GET() {
 
     const totalEquity        = parseFloat((account?.totalEquity        as string) ?? '0');
     const totalWalletBalance = parseFloat((account?.totalWalletBalance as string) ?? '0');
-    const totalUnrealisedPnl = parseFloat((account?.totalPerpUPL       as string) ?? '0');
+    const totalUnrealisedPnl = parseFloat(
+      (account?.totalUnrealisedPnl as string) || 
+      (account?.totalPerpUPL as string) || 
+      '0'
+    );
 
     const coins = ((account?.coin as Record<string, string>[]) ?? [])
       .map(c => ({

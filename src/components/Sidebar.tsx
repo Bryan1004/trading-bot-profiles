@@ -1,34 +1,50 @@
 'use client';
+import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 const navItems = [
   { href: '/', icon: '🏠', label: '主页' },
   { href: '/backtest', icon: '📊', label: '回测' },
+  { href: '/positions', icon: '💼', label: '持仓' },
+  { href: '/logs', icon: '📝', label: '日志' },
   { href: '/settings', icon: '⚙️', label: '设置' },
 ];
 
 export default function Sidebar() {
+  const [collapsed, setCollapsed] = useState(false);
   const pathname = usePathname();
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
       <div className="sidebar-logo">
-        <h1>TradingBot</h1>
-        <span>EMA · RSI · MACD</span>
+        <div className="logo-icon">🤖</div>
+        <div className="logo-text">
+          <h1>TradingBot</h1>
+          <span>EMA · RSI · MACD</span>
+        </div>
       </div>
+      
       <nav className="sidebar-nav">
         {navItems.map((item) => (
           <Link
             key={item.href}
             href={item.href}
             className={`nav-item ${pathname === item.href ? 'active' : ''}`}
+            title={collapsed ? item.label : ''}
           >
             <span className="nav-icon">{item.icon}</span>
-            {item.label}
+            <span className="nav-label">{item.label}</span>
           </Link>
         ))}
       </nav>
+
+      <div className="sidebar-footer">
+        <button className="collapse-toggle" onClick={() => setCollapsed(!collapsed)}>
+          <span className="nav-icon">{collapsed ? '▶' : '◀'}</span>
+          <span className="nav-label">收起菜单</span>
+        </button>
+      </div>
     </aside>
   );
 }

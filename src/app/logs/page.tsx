@@ -1,0 +1,158 @@
+'use client';
+import { useState, useEffect, useCallback } from 'react';
+
+interface Trade {
+  execId: string;
+  orderId: string;
+  symbol: string;
+  side: string; // 'Buy' | 'Sell'
+  orderType: string;
+  execPrice: number;
+  execQty: number;
+  execValue: number;
+  execTime: number;
+  closedSize: number;
+  isMaker: boolean;
+  execType: string;
+}
+
+export default function LogsPage() {
+  const [trades, setTrades] = useState<Trade[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [symbol] = useState('BTCUSDT'); 
+  const [limit, setLimit] = useState(100);
+  const [hasMore, setHasMore] = useState(false);
+
+  const fetchLogs = useCallback(async (currentLimit: number) => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/trades?symbol=${symbol}&limit=${currentLimit}`);
+      const json = await res.json();
+      if (json.error) {
+        setError(json.error);
+      } else {
+        const returnedTrades = json.trades || [];
+        // API pulls chronological, so reverse to show newest first
+        setTrades([...returnedTrades].reverse());
+        setHasMore(returnedTrades.length >= currentLimit);
+        setError('');
+      }
+    } catch {
+      setError('无法获取交易日志，请检查网络或 API 配置');
+    } finally {
+      setLoading(false);
+    }
+  }, [symbol]);
+
+  useEffect(() => {
+    fetchLogs(limit);
+  }, [fetchLogs, limit]);
+
+  const loadMore = () => {
+    setLimit(prev => prev + 100);
+  };
+
+  return (
+    <>
+      <div className="page-header">
+        <div className="header-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div>
+            <h2>交易日志</h2>
+            <p>从交易所同步的真实交易执行记录</p>
+          </div>
+          <button className="btn btn-outline" onClick={() => fetchLogs(limit)} disabled={loading}>
+            {loading ? <><span className="spinner" /> 刷新中</> : '🔄 刷新日志'}
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+           <span>{symbol} 执行记录 (当前显示 {trades.length} 笔)</span>
+        </div>
+
+        {error && (
+          <div style={{ marginBottom: 16, padding: '10px 12px', background: 'var(--accent-red-dim)', border: '1px solid rgba(239,68,68,0.2)', borderRadius: 7, fontSize: 13, color: 'var(--accent-red)' }}>
+            ⚠ {error}
+          </div>
+        )}
+
+        <div className="data-table-wrap" style={{ minHeight: 400 }}>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>方向</th>
+                <th>类型/动作</th>
+                <th>成交均价</th>
+                <th>数量</th>
+                <th>成交额</th>
+                <th>手续费方</th>
+              </tr>
+            </thead>
+            <tbody>
+              {trades.length === 0 && !loading && !error ? (
+                <tr>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
+                    暂无由于此策略产生的成交记录，或者 API 未配置正确
+                  </td>
+                </tr>
+              ) : (
+                trades.map((t) => {
+                  const isBuy = t.side === 'Buy';
+                  const isClose = t.closedSize > 0;
+                  const isFunding = t.execType === 'Funding' || t.execType === 'Settle';
+                  const isAdl = t.execType === 'Adl' || t.execType === 'BustTrade';
+                  
+                  return (
+                    <tr key={t.execId}>
+                      <td style={{ color: 'var(--text-secondary)' }}>
+                        {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false })}
+                      </td>
+                      <td style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                        {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
+                      </td>
+                      <td>
+                        <span style={{ 
+                          padding: '2px 6px', 
+                          borderRadius: 4, 
+                          fontSize: 10,
+                          background: isFunding ? 'rgba(156,163,175,0.1)' : isClose ? 'rgba(59,130,246,0.15)' : 'var(--bg-hover)',
+                          color: isFunding ? 'var(--text-muted)' : isClose ? '#3b82f6' : 'var(--text-secondary)',
+                          border: isFunding ? '1px solid var(--border)' : 'none'
+                        }}>
+                          {isFunding ? '资金费用' : isAdl ? '自动减仓' : `${t.orderType} ${isClose ? '平仓' : '开仓/加仓'}`}
+                        </span>
+                      </td>
+                      <td className="td-primary">${t.execPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td>{t.execQty}</td>
+                      <td style={{ color: 'var(--text-muted)' }}>${t.execValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                        {t.isMaker ? 'Maker' : 'Taker'}
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {hasMore && !loading && (
+          <div style={{ padding: '16px', textAlign: 'center', borderTop: '1px solid var(--border)' }}>
+            <button className="btn btn-outline" style={{ minWidth: 200 }} onClick={loadMore}>
+              📂 加载更多 (每页 100 笔)
+            </button>
+          </div>
+        )}
+        
+        {loading && trades.length > 0 && (
+          <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+            <span className="spinner" style={{ marginRight: 8 }} /> 加载中...
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

@@ -104,9 +104,9 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
     const bullTrend = e20[i] > e55[i];  // 多头排列
     const bearTrend = e20[i] < e55[i];  // 空头排列
 
-    // ── 2. MACD 金叉 / 死叉 ───────────────────────────────────────────────────
-    const macdGolden = dif[i - 1] < dea[i - 1] && dif[i] >= dea[i]; // DIF 上穿 DEA
-    const macdDeath  = dif[i - 1] > dea[i - 1] && dif[i] <= dea[i]; // DIF 下穿 DEA
+    // ── 2. MACD 状态（不再要求瞬时交叉，只看状态） ─────────────────────────────
+    const macdGolden = dif[i] > dea[i]; // DIF > DEA (多头)
+    const macdDeath  = dif[i] < dea[i]; // DIF < DEA (空头)
 
     // ── 平仓 ──────────────────────────────────────────────────────────────────
     if (pos) {
@@ -221,9 +221,11 @@ export default function BacktestPage() {
 
   return (
     <>
-      <div className="page-header">
-        <h2>回测</h2>
-        <p>策略：EMA20/55 多空排列 + MACD 金叉/死叉 · Binance 历史 K线</p>
+      <div className="page-header header-actions">
+        <div>
+          <h2>回测</h2>
+          <p>策略：EMA20/55 多空排列 + MACD 金叉/死叉 · Binance 历史 K线</p>
+        </div>
       </div>
 
       <div className="backtest-layout">
@@ -265,9 +267,9 @@ export default function BacktestPage() {
           {/* 策略说明 */}
           <div style={{ marginTop: 16, padding: '10px 12px', background: 'var(--bg-hover)', borderRadius: 8, fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.7 }}>
             <div style={{ color: 'var(--text-secondary)', fontWeight: 600, marginBottom: 4 }}>📌 策略逻辑</div>
-            <div>🟢 <b>开多</b>：EMA{p.ema1} &gt; EMA{p.ema2} + MACD 金叉</div>
-            <div>🔴 <b>开空</b>：EMA{p.ema1} &lt; EMA{p.ema2} + MACD 死叉</div>
-            <div>⬜ <b>平仓</b>：反向MACD叉 / EMA排列反转 / 止损</div>
+            <div>🟢 <b>开多</b>：EMA{p.ema1} &gt; EMA{p.ema2} 且 MACD 处于多头状态 (DIF&gt;DEA)</div>
+            <div>🔴 <b>开空</b>：EMA{p.ema1} &lt; EMA{p.ema2} 且 MACD 处于空头状态 (DIF&lt;DEA)</div>
+            <div>⬜ <b>平仓</b>：MACD 翻转反向 / EMA排列反转 / 止损</div>
           </div>
         </div>
 
@@ -305,7 +307,7 @@ export default function BacktestPage() {
             {/* Trade log */}
             <div className="card">
               <div className="card-header">交易记录 ({result.trades.length})</div>
-              <div style={{ overflowX: 'auto', maxHeight: 260, overflowY: 'auto' }}>
+              <div className="data-table-wrap" style={{ maxHeight: 260, overflowY: 'auto' }}>
                 <table className="data-table">
                   <thead><tr><th>方向</th><th>入场时间</th><th>入场价</th><th>离场时间</th><th>离场价</th><th>收益率</th><th>原因</th></tr></thead>
                   <tbody>

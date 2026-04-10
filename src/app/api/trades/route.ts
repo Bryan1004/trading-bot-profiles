@@ -91,7 +91,8 @@ export async function GET(req: Request) {
       orderId:   t.orderId,
       symbol:    t.symbol,
       side:      t.side,           // 'Buy' | 'Sell'
-      orderType: t.orderType,      // 'Market' | 'Limit'
+      orderType: t.orderType || 'UNKNOWN',  // 回退显示
+      execType:  t.execType || 'Trade',    // 'Trade' | 'Funding' | 'Adl' etc.
       execPrice: parseFloat(t.execPrice  ?? '0'),
       execQty:   parseFloat(t.execQty   ?? '0'),
       execValue: parseFloat(t.execValue ?? '0'),
