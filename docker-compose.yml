@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  trading-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading-bot-panel
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./config:/app/config
+    restart: unless-stopped
+    # 确保时区与宿主机一致（方便看日志时间）
+    environment:
+      - TZ=Asia/Kuala_Lumpur
