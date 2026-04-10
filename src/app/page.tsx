@@ -347,7 +347,7 @@ export default function HomePage() {
         setToggleError('请先在设置页选择交易所');
         return;
       }
-      if (!settings.apiKey || settings.apiKey.includes('****')) {
+      if (!settings.apiKey || settings.apiKey === '') {
         setToggleError('请先在设置页填写 API Key');
         return;
       }
