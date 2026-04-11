@@ -1,0 +1,36 @@
+name: Full Deployment
+
+on:
+  push:
+    branches:
+      - main  # 仅在推送到 main 分支时触发
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Deploy to Server via SSH
+
+      
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          script: |
+            # 进入项目目录
+            cd ${{ secrets.SERVER_PROJECT_PATH }}
+            
+            # 拉取最新代码
+            git pull origin main
+            
+            # 使用 docker-compose 重新构建并后台启动
+            # --build 会强制重新构建镜像以应用代码改动
+            docker-compose up -d --build
+            
+            # 清理无用的镜像缓存（节省服务器硬盘）
+            docker image prune -f
