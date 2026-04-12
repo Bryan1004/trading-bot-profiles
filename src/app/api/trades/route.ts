@@ -99,6 +99,7 @@ export async function GET(req: Request) {
       execTime:  parseInt(t.execTime     ?? '0'),    // ms 时间戳
       closedSize: parseFloat(t.closedSize ?? '0'),   // > 0 表示是平仓
       isMaker:   t.isMaker === '1',
+      orderLinkId: t.orderLinkId || '',            // 新增来源标识
     })).sort((a, b) => a.execTime - b.execTime);     // 按时间升序
 
     return NextResponse.json({

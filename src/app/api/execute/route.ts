@@ -94,7 +94,8 @@ export async function POST(req: Request) {
           orderType: 'Market',
           qty: openPos.size,
           reduceOnly: true,
-          timeInForce: 'IOC'
+          timeInForce: 'IOC',
+          orderLinkId: `TB_REV_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${Date.now()}`
         });
 
         if (closeRes.retCode !== 0) {
@@ -147,7 +148,8 @@ export async function POST(req: Request) {
       orderType: 'Market',
       qty: qty.toString(),
       stopLoss: slPrice.toFixed(2), // 提交新止损
-      timeInForce: 'IOC'
+      timeInForce: 'IOC',
+      orderLinkId: `TB_NEW_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${Date.now()}`
     });
 
     if (orderRes.retCode !== 0) {

@@ -30,9 +30,11 @@ export default function BacktestCharts({ candles, ema20, ema55, rsi, macdHist, m
   const macdRef   = useRef<HTMLDivElement>(null);
   const rsiRef    = useRef<HTMLDivElement>(null);
 
+  const seriesRef = useRef<any>({});
+  const initFit = useRef(false);
+
   useEffect(() => {
     if (!candleRef.current || !macdRef.current || !rsiRef.current) return;
-    if (candles.length === 0) return;
 
     let cleanup: (() => void) | undefined;
     let mounted = true;
@@ -60,15 +62,9 @@ export default function BacktestCharts({ candles, ema20, ema55, rsi, macdHist, m
         borderUpColor: '#22c55e', borderDownColor: '#ef4444',
         wickUpColor: '#22c55e', wickDownColor: '#ef4444',
       });
-      cSeries.setData(candles as A);
 
       const e20 = cChart.addLineSeries({ color: '#f59e0b', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: 'EMA20' });
-      e20.setData(ema20 as A);
       const e55 = cChart.addLineSeries({ color: '#8b5cf6', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: 'EMA55' });
-      e55.setData(ema55 as A);
-
-      const sorted = [...markers].sort((a, b) => a.time - b.time);
-      if (sorted.length) cSeries.setMarkers(sorted as any);
 
       // ── MACD ─────────────────────────────────────────
       const mChart = createChart(macdRef.current, {
@@ -76,20 +72,15 @@ export default function BacktestCharts({ candles, ema20, ema55, rsi, macdHist, m
         timeScale: { ...base.timeScale, visible: false },
       });
       const mHist = mChart.addHistogramSeries({ base: 0 });
-      mHist.setData(macdHist as A);
       const mDif = mChart.addLineSeries({ color: '#3b82f6', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: 'DIF' });
-      mDif.setData(macdDif as A);
       const mDea = mChart.addLineSeries({ color: '#f97316', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: 'DEA' });
-      mDea.setData(macdDea as A);
 
       // ── RSI ───────────────────────────────────────────
       const rChart = createChart(rsiRef.current, { ...base, width: w, height: 120 });
       const rSeries = rChart.addLineSeries({ color: '#3b82f6', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: 'RSI' });
-      rSeries.setData(rsi as A);
 
       const level = (val: number, color: string) => {
-        const s = rChart.addLineSeries({ color, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false });
-        s.setData(rsi.map(d => ({ time: d.time, value: val })) as A);
+        rSeries.createPriceLine({ price: val, color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
       };
       level(70, 'rgba(34,197,94,0.5)');
       level(55, 'rgba(245,158,11,0.4)');
@@ -115,29 +106,53 @@ export default function BacktestCharts({ candles, ema20, ema55, rsi, macdHist, m
         });
       });
 
-      cChart.timeScale().fitContent();
+      seriesRef.current = { cChart, cSeries, e20, e55, mHist, mDif, mDea, rSeries };
 
       // ── Resize ────────────────────────────────────────
-      const onResize = () => {
-        if (!candleRef.current) return;
-        const nw = candleRef.current.clientWidth;
-        charts.forEach(c => c.applyOptions({ width: nw }));
-      };
-      window.addEventListener('resize', onResize);
+      const container = candleRef.current.parentElement;
+      const resizeObserver = new ResizeObserver(entries => {
+        if (!entries.length) return;
+        const nw = entries[0].contentRect.width;
+        if (nw > 0) charts.forEach(c => c.applyOptions({ width: nw }));
+      });
+      if (container) resizeObserver.observe(container);
 
       cleanup = () => {
-        window.removeEventListener('resize', onResize);
+        resizeObserver.disconnect();
         charts.forEach(c => c.remove());
       };
     });
 
     return () => { mounted = false; cleanup?.(); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2. Data update effect (runs every 10 seconds)
+  useEffect(() => {
+    const s = seriesRef.current;
+    if (!s.cSeries || candles.length === 0) return;
+
+    s.cSeries.setData(candles as A);
+    s.e20.setData(ema20 as A);
+    s.e55.setData(ema55 as A);
+    
+    // Markers might be empty, but must be set
+    const sorted = [...markers].sort((a, b) => a.time - b.time);
+    s.cSeries.setMarkers(sorted as A);
+
+    s.mHist.setData(macdHist as A);
+    s.mDif.setData(macdDif as A);
+    s.mDea.setData(macdDea as A);
+    s.rSeries.setData(rsi as A);
+
+    if (!initFit.current) {
+      s.cChart.timeScale().fitContent();
+      initFit.current = true;
+    }
   }, [candles, ema20, ema55, rsi, macdHist, macdDif, macdDea, markers]);
 
   return (
-    <div className="card section">
-      <div className="card-header" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+    <div className="card section" style={{ width: '100%', overflow: 'hidden' }}>
+      <div className="card-header" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
         <span>K线图</span>
         <span style={{ fontSize: 11, color: '#f59e0b', fontWeight: 400 }}>■ EMA20</span>
         <span style={{ fontSize: 11, color: '#8b5cf6', fontWeight: 400 }}>■ EMA55</span>
@@ -147,18 +162,18 @@ export default function BacktestCharts({ candles, ema20, ema55, rsi, macdHist, m
         <span style={{ fontSize: 11, color: '#3b82f6', fontWeight: 400 }}>◆ 盈出</span>
         <span style={{ fontSize: 11, color: '#9ca3af', fontWeight: 400 }}>◆ 亏出</span>
       </div>
-      <div ref={candleRef} />
+      <div ref={candleRef} style={{ width: '100%', position: 'relative' }} />
       <div style={{ fontSize: 10, color: 'var(--text-muted)', padding: '3px 0 1px', borderTop: '1px solid var(--border)', marginTop: 2 }}>
         MACD &nbsp;<span style={{ color: '#3b82f6' }}>■ DIF</span> &nbsp;<span style={{ color: '#f97316' }}>■ DEA</span>
       </div>
-      <div ref={macdRef} />
+      <div ref={macdRef} style={{ width: '100%', position: 'relative' }} />
       <div style={{ fontSize: 10, color: 'var(--text-muted)', padding: '3px 0 1px', borderTop: '1px solid var(--border)', marginTop: 2 }}>
         RSI(14) &nbsp;
         <span style={{ color: 'rgba(34,197,94,0.8)' }}>— 70</span> &nbsp;
         <span style={{ color: 'rgba(245,158,11,0.8)' }}>— 55/45</span> &nbsp;
         <span style={{ color: 'rgba(239,68,68,0.8)' }}>— 30</span>
       </div>
-      <div ref={rsiRef} />
+      <div ref={rsiRef} style={{ width: '100%', position: 'relative' }} />
     </div>
   );
 }

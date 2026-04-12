@@ -14,6 +14,7 @@ interface Trade {
   closedSize: number;
   isMaker: boolean;
   execType: string;
+  orderLinkId?: string;
 }
 
 export default function LogsPage() {
@@ -84,6 +85,7 @@ export default function LogsPage() {
               <tr>
                 <th>时间</th>
                 <th>方向</th>
+                <th>来源</th>
                 <th>类型/动作</th>
                 <th>成交均价</th>
                 <th>数量</th>
@@ -94,7 +96,7 @@ export default function LogsPage() {
             <tbody>
               {trades.length === 0 && !loading && !error ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
+                  <td colSpan={8} style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
                     暂无由于此策略产生的成交记录，或者 API 未配置正确
                   </td>
                 </tr>
@@ -112,6 +114,9 @@ export default function LogsPage() {
                       </td>
                       <td style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
                         {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
+                      </td>
+                      <td style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+                        {t.orderLinkId?.includes('_SVR_') ? '☁️ 云端' : t.orderLinkId?.includes('_LOC_') ? '💻 本地' : '📱 手动/其他'}
                       </td>
                       <td>
                         <span style={{ 
