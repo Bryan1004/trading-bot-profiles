@@ -28,9 +28,14 @@ jobs:
             # 拉取最新代码
             git pull origin main
             
-            # 使用 docker-compose 重新构建并后台启动
-            # --build 会强制重新构建镜像以应用代码改动
-            docker compose up -d --build
+            # 1. 预构建新镜像 (此时旧容器仍在运行，不影响业务)
+            docker compose build
             
-            # 清理无用的镜像缓存（节省服务器硬盘）
+            # 2. 停止旧服务
+            docker compose down
+            
+            # 3. 立即启动新服务
+            docker compose up -d
+            
+            # 清理无用的镜像缓存
             docker image prune -f
