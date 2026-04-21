@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect } from 'react';
+import { globalCache } from '@/lib/cache';
 
 interface Settings {
   botActive?: boolean;
@@ -11,17 +12,23 @@ interface Settings {
   tgChatId?: string;
   riskPct?: number;
   slPct?: number;
+  tpPct?: number;
+  tpQtyPct?: number;
+  tsPct?: number;
   cooldownBars?: number;
 }
 
 type ToastState = { msg: string; type: 'success' | 'error' } | null;
 
 export default function SettingsPage() {
-  const [settings, setSettings] = useState<Settings>({
+  const [settings, setSettings] = useState<Settings>(globalCache.settingsData || {
     exchange: 'binance',
     interval: '1h',
     riskPct: 1,
     slPct: 2,
+    tpPct: 2,
+    tpQtyPct: 50,
+    tsPct: 1,
     cooldownBars: 3,
   });
   const [showKey, setShowKey] = useState(false);
@@ -32,9 +39,17 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false);
 
   useEffect(() => {
+    if (globalCache.settingsLoaded) return; // Don't refetch if already loaded
     fetch('/api/settings')
       .then(r => r.json())
-      .then(data => setSettings(prev => ({ ...prev, ...data })))
+      .then(data => {
+        setSettings(prev => {
+          const merged = { ...prev, ...data };
+          globalCache.settingsData = merged;
+          globalCache.settingsLoaded = true;
+          return merged;
+        });
+      })
       .catch(() => {});
   }, []);
 
@@ -54,10 +69,12 @@ export default function SettingsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(settings),
       });
-      if (!res.ok) throw new Error();
-      showToast('设置已保存', 'success');
+      if (!res.ok) throw new Error('保存失败');
+      
+      globalCache.settingsData = settings;
+      showToast('设置已保存并生效', 'success');
     } catch {
-      showToast('保存失败，请重试', 'error');
+      showToast('保存失败，请检查网络', 'error');
     } finally {
       setSaving(false);
     }
@@ -187,19 +204,18 @@ export default function SettingsPage() {
 
           <div className="form-group">
             <label className="form-label">Chat ID</label>
-            <input
-              type="text"
-              className="form-input form-input-mono"
-              placeholder="-100123456789"
-              value={settings.tgChatId ?? ''}
-              onChange={e => set('tgChatId', e.target.value)}
-            />
-          </div>
-
-          <div style={{ marginTop: 'auto', paddingTop: 10 }}>
-            <button className="btn btn-outline" style={{ width: '100%', justifyContent: 'center' }} onClick={testTelegram} disabled={testing}>
-              {testing ? <><span className="spinner" /> 发送中...</> : '📨 发送测试消息'}
-            </button>
+            <div className="input-with-action">
+              <input
+                type="text"
+                className="form-input form-input-mono"
+                placeholder="-100123456789"
+                value={settings.tgChatId ?? ''}
+                onChange={e => set('tgChatId', e.target.value)}
+              />
+              <button className="btn btn-outline" style={{ flexShrink: 0 }} onClick={testTelegram} disabled={testing}>
+                {testing ? <><span className="spinner" /> 发送中</> : '📨 测试消息'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -275,6 +291,25 @@ export default function SettingsPage() {
               onChange={e => set('slPct', +e.target.value)}
             />
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>建议 1.5% ~ 2%</div>
+          </div>
+
+          <div className="form-group grid-2">
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="form-label" style={{ borderBottom: '1px dashed var(--border)', paddingBottom: 8, marginBottom: 8 }}>智能分批止盈与移动止损</label>
+            </div>
+            <div>
+              <label className="form-label">首屏止盈涨幅 (%)</label>
+              <input type="number" className="form-input" step="0.1" value={settings.tpPct ?? 2} onChange={e => set('tpPct', +e.target.value)} />
+            </div>
+            <div>
+              <label className="form-label">首屏止盈仓位比例 (%)</label>
+              <input type="number" className="form-input" min="10" max="100" value={settings.tpQtyPct ?? 50} onChange={e => set('tpQtyPct', +e.target.value)} />
+            </div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="form-label">剩余仓位：移动止损回撤距离 (%)</label>
+              <input type="number" className="form-input" step="0.1" value={settings.tsPct ?? 1} onChange={e => set('tsPct', +e.target.value)} />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>达到首屏止盈后激活。若设定 1%，则从最高点回落 1% 时自动全部清仓。</div>
+            </div>
           </div>
         </div>
       </div>

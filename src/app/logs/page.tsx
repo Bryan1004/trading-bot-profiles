@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback } from 'react';
+import { globalCache } from '@/lib/cache';
 
 interface Trade {
   execId: string;
@@ -18,15 +19,15 @@ interface Trade {
 }
 
 export default function LogsPage() {
-  const [trades, setTrades] = useState<Trade[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [trades, setTrades] = useState<Trade[]>(globalCache.logsTrades || []);
+  const [loading, setLoading] = useState(!globalCache.logsLoaded);
   const [error, setError] = useState('');
   const [symbol] = useState('BTCUSDT'); 
   const [limit, setLimit] = useState(100);
   const [hasMore, setHasMore] = useState(false);
 
   const fetchLogs = useCallback(async (currentLimit: number) => {
-    setLoading(true);
+    if (!globalCache.logsLoaded) setLoading(true);
     try {
       const res = await fetch(`/api/trades?symbol=${symbol}&limit=${currentLimit}`);
       const json = await res.json();
@@ -35,9 +36,13 @@ export default function LogsPage() {
       } else {
         const returnedTrades = json.trades || [];
         // API pulls chronological, so reverse to show newest first
-        setTrades([...returnedTrades].reverse());
+        const rev = [...returnedTrades].reverse();
+        setTrades(rev);
         setHasMore(returnedTrades.length >= currentLimit);
         setError('');
+        
+        globalCache.logsTrades = rev;
+        globalCache.logsLoaded = true;
       }
     } catch {
       setError('无法获取交易日志，请检查网络或 API 配置');
@@ -84,9 +89,10 @@ export default function LogsPage() {
             <thead>
               <tr>
                 <th>时间</th>
-                <th>方向</th>
+                <th>动作</th>
                 <th>来源</th>
-                <th>类型/动作</th>
+                <th>K线周期</th>
+                <th>类型</th>
                 <th>成交均价</th>
                 <th>数量</th>
                 <th>成交额</th>
@@ -96,7 +102,7 @@ export default function LogsPage() {
             <tbody>
               {trades.length === 0 && !loading && !error ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
+                  <td colSpan={9} style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
                     暂无由于此策略产生的成交记录，或者 API 未配置正确
                   </td>
                 </tr>
@@ -110,13 +116,20 @@ export default function LogsPage() {
                   return (
                     <tr key={t.execId}>
                       <td style={{ color: 'var(--text-secondary)' }}>
-                        {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false })}
+                        {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })} <span style={{fontSize: 10, color: 'var(--text-muted)'}}>UTC</span>
                       </td>
                       <td style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
                         {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
                       </td>
                       <td style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
                         {t.orderLinkId?.includes('_SVR_') ? '☁️ 云端' : t.orderLinkId?.includes('_LOC_') ? '💻 本地' : '📱 手动/其他'}
+                      </td>
+                      <td style={{ color: 'var(--text-secondary)', fontSize: 13, fontWeight: 500 }}>
+                        {(() => {
+                          const id = t.orderLinkId ?? '';
+                          const m = id.match(/_(15m|30m|1h|2h|4h|6h|12h|1d|1w)_/i);
+                          return m ? m[1] : '-';
+                        })()}
                       </td>
                       <td>
                         <span style={{ 

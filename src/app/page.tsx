@@ -4,6 +4,8 @@ import dynamic from 'next/dynamic';
 import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/components/BacktestCharts';
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
 
+import { globalCache } from '@/lib/cache';
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  策略（与回测完全一致）：
 //    做多信号：EMA20 > EMA55（多头排列）+ MACD 金叉（DIF 上穿 DEA）
@@ -95,29 +97,32 @@ function EyeOff() {
 }
 
 export default function HomePage() {
-  const [botActive, setBotActive]   = useState(false);
-  const [intervalTime, setIntervalTime] = useState('1h');
-  const [loading, setLoading]       = useState(true);
-  const [data, setData]             = useState<IndicatorData | null>(null);
+  const [botActive, setBotActive]   = useState(globalCache.dashboardBotActive || false);
+  const [intervalTime, setIntervalTime] = useState(globalCache.dashboardInterval || '1h');
+  const [loading, setLoading]       = useState(!globalCache.dashboardLoaded);
+  const [data, setData]             = useState<IndicatorData | null>(globalCache.dashboardData || null);
   const [error, setError]           = useState('');
   const [symbol]                    = useState('BTCUSDT');
-  const [balance, setBalance]         = useState<BalanceData | null>(null);
+  const [balance, setBalance]         = useState<BalanceData | null>(globalCache.dashboardBalance || null);
   const [balanceError, setBalanceError]     = useState('');
-  const [balanceLoading, setBalanceLoading] = useState(false);
-  const [showBalance, setShowBalance]       = useState(false);
+  const [balanceLoading, setBalanceLoading] = useState(!globalCache.dashboardLoaded);
+  const [showBalance, setShowBalance]       = useState(globalCache.dashboardShowBalance || false);
   const [toggleLoading, setToggleLoading]   = useState(false);
   const [toggleError, setToggleError]       = useState('');
-  const [chartData, setChartData]           = useState<ChartData | null>(null);
-  const [realTradesLoaded, setRealTradesLoaded] = useState(false);
-  const lastExecRef                 = useRef<number>(0);
+  const [chartData, setChartData]           = useState<ChartData | null>(globalCache.dashboardChartData || null);
+  const [realTradesLoaded, setRealTradesLoaded] = useState(globalCache.realTradesLoaded || false);
+  const lastExecRef                 = useRef<number>(globalCache.lastExecTime || 0);
 
   const fetchBalance = useCallback(async () => {
-    setBalanceLoading(true);
+    if (!globalCache.dashboardLoaded) setBalanceLoading(true);
     try {
       const res = await fetch('/api/balance');
       const json = await res.json();
       if (json.error) { setBalanceError(json.error); setBalance(null); }
-      else { setBalance(json); setBalanceError(''); }
+      else { 
+        setBalance(json); setBalanceError(''); 
+        globalCache.dashboardBalance = json;
+      }
     } catch {
       setBalanceError('余额获取失败');
     } finally {
@@ -132,9 +137,27 @@ export default function HomePage() {
       const json = await res.json();
       if (json.error || !Array.isArray(json.trades)) return;
 
-      const markers: TradeMarker[] = (json.trades as {
-        execTime: number; side: string; execPrice: number; closedSize: number;
-      }[]).map(t => {
+      // 1. 过滤掉系统行为（资金费用、自动减仓等）
+      const validTrades = json.trades.filter((t: any) => 
+        t.execType !== 'Funding' && t.execType !== 'Settle' && t.execType !== 'Adl'
+      );
+      
+      // 2. 合并同一次下单的部分成交 (Partial Fills)
+      const mergedMap = new Map();
+      for (const t of validTrades) {
+        if (!mergedMap.has(t.orderId)) {
+          mergedMap.set(t.orderId, { ...t, execQty: t.execQty, execValue: t.execValue, closedSize: t.closedSize });
+        } else {
+          const ex = mergedMap.get(t.orderId);
+          ex.execQty += t.execQty;
+          ex.execValue += t.execValue;
+          ex.execPrice = ex.execValue / ex.execQty;
+          ex.closedSize += t.closedSize;
+        }
+      }
+      const finalTrades = Array.from(mergedMap.values());
+
+      const markers: TradeMarker[] = finalTrades.map((t: any) => {
         // 根据当前选择的时间线动态对齐 Marker
         let step = 3600; // default 1h
         if (intervalTime.endsWith('m')) step = parseInt(intervalTime) * 60;
@@ -142,6 +165,7 @@ export default function HomePage() {
         else if (intervalTime.endsWith('d')) step = parseInt(intervalTime) * 86400;
 
         const aligned = Math.floor(t.execTime / 1000 / step) * step;
+
         const isClose = t.closedSize > 0;
         const isBuy   = t.side === 'Buy';
         return {
@@ -151,8 +175,8 @@ export default function HomePage() {
           color:    isClose ? '#3b82f6'
                     : isBuy ? '#22c55e' : '#ef4444',
           text:     isClose
-            ? `出@${t.execPrice.toLocaleString()}`
-            : isBuy ? `多@${t.execPrice.toLocaleString()}` : `空@${t.execPrice.toLocaleString()}`,
+            ? `出@${t.execPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+            : isBuy ? `多@${t.execPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : `空@${t.execPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}`,
           size: 1,
         };
       });
@@ -174,6 +198,8 @@ export default function HomePage() {
         const activeState = settingsInfo.botActive === true;
         setBotActive(activeState);
         setIntervalTime(currentInterval);
+        globalCache.dashboardBotActive = activeState;
+        globalCache.dashboardInterval = currentInterval;
       }
 
       const res = await fetch(
@@ -239,10 +265,6 @@ export default function HomePage() {
           signal = 'SHORT';
           signalReason = '安全捕捉：EMA空头 + MACD空头 + 乖离正常 + RSI健康';
         }
-      } else if (bullTrend && !macdGolden) {
-        signalReason = `多头排列，等待 MACD 回调结束翻多（DIF=${macdDif.toFixed(1)} DEA=${macdDea.toFixed(1)})`;
-      } else if (bearTrend && !macdDeath) {
-        signalReason = `空头排列，等待 MACD 反弹结束翻空（DIF=${macdDif.toFixed(1)} DEA=${macdDea.toFixed(1)})`;
       }
 
       const conditions = [
@@ -251,36 +273,23 @@ export default function HomePage() {
         { label: `MACD 处于多头状态：DIF > DEA`, met: macdGolden },
         { label: `MACD 处于空头状态：DIF < DEA`, met: macdDeath },
         { label: `防追高保护：偏离度 ${deviationPct.toFixed(2)}% ≤ 1.5%`, met: safeDeviation },
-        { label: `RSI 安全范围 (当前 ${rsi.toFixed(1)})`, met: (data?.signal === 'SHORT' ? rsiSafeForShort : rsiSafeForLong) },
+        { label: `RSI 安全范围 (当前 ${rsi.toFixed(1)})`, met: bearTrend ? rsiSafeForShort : rsiSafeForLong },
       ];
 
-      setData({
+      const newData = {
         symbol, price, ema20, ema55, rsi,
         macdHist, macdDif, macdDea,
         macdGolden, macdDeath,
         signal, signalReason, conditions,
         lastUpdated: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      });
+      };
 
-      // 自动执行下单逻辑
-      if (signal !== 'NONE' && botActive) {
-        if (lastExecRef.current !== ts[last]) {
-          lastExecRef.current = ts[last];
-          fetch('/api/execute', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ symbol, signal, price })
-          })
-            .then(r => r.json())
-            .then(res => {
-              if (res.success) {
-                fetchTrades();
-                fetchBalance();
-              }
-            })
-            .catch(() => {});
-        }
-      }
+      setData(newData);
+      globalCache.dashboardData = newData;
+
+      // 前端已剥离自动下单逻辑。
+      // 现在的交易执行与决策完全由 /api/monitor 结合后台 heartbeat.js 处理，
+      // 以保证在用户关闭网页时仍可 24 小时监控并执行交易。
 
       // Markers 由 fetchTrades 独立提供，这里不模拟
 
@@ -314,10 +323,14 @@ export default function HomePage() {
     }
     fetchBalance();
     fetchTrades();
+    // Monitor for closed positions (TP/SL) and send TG notifications
+    const fetchMonitor = () => fetch(`/api/monitor?symbol=${symbol}`).catch(() => {});
+    fetchMonitor();
     const iv1 = setInterval(() => fetchData(false), 10_000);
     const iv2 = setInterval(fetchBalance, 10_000);
     const iv3 = setInterval(fetchTrades,  10_000);
-    return () => { clearInterval(iv1); clearInterval(iv2); clearInterval(iv3); };
+    const iv4 = setInterval(fetchMonitor, 30_000); // check every 30s
+    return () => { clearInterval(iv1); clearInterval(iv2); clearInterval(iv3); clearInterval(iv4); };
   }, [fetchBalance, fetchTrades, symbol, intervalTime]); // Only intervalTime change should trigger non-initial fetchData
 
   const toggleBot = async () => {
@@ -450,7 +463,7 @@ export default function HomePage() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {balanceError && <span style={{ fontSize: 11, color: 'var(--accent-red)' }}>⚠ {balanceError}</span>}
             <button
-              onClick={() => setShowBalance(v => !v)}
+              onClick={() => setShowBalance((v: boolean) => !v)}
               style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 6, padding: '4px 8px', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}
             >
               {showBalance ? <EyeOpen /> : <EyeOff />}
@@ -555,7 +568,7 @@ export default function HomePage() {
             当前监控：<b>{symbol}</b>
           </div>
         </div>
-        {chartData && <BacktestCharts {...chartData} />}
+        {chartData && <BacktestCharts {...chartData} syncId="dashboardChartRange" />}
       </div>
 
       {/* ── 指标卡片 ── */}
@@ -627,7 +640,7 @@ export default function HomePage() {
               'EMA20 > EMA55（多头排列）',
               'MACD 处于多头状态：DIF > DEA',
               '安全拦截：当前价距离 EMA20 < 1.5% 且 RSI < 65',
-              '平仓：MACD 回落翻空 / EMA变空头排列 / 止损',
+              '平仓：智能分批止盈 + 移动止损 / MACD 翻空 / EMA空头 / 硬止损',
             ].map(r => (
               <div key={r} style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 0', borderBottom: '1px solid var(--border)', display: 'flex', gap: 6, alignItems: 'flex-start' }}>
                 <span style={{ color: 'var(--text-muted)', marginTop: 1 }}>›</span>{r}
@@ -642,7 +655,7 @@ export default function HomePage() {
               'EMA20 < EMA55（空头排列）',
               'MACD 处于空头状态：DIF < DEA',
               '安全拦截：当前价距离 EMA20 < 1.5% 且 RSI > 35',
-              '平仓：MACD 上升翻多 / EMA变多头排列 / 止损',
+              '平仓：智能分批止盈 + 移动止损 / MACD 翻多 / EMA多头 / 硬止损',
             ].map(r => (
               <div key={r} style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 0', borderBottom: '1px solid var(--border)', display: 'flex', gap: 6, alignItems: 'flex-start' }}>
                 <span style={{ color: 'var(--text-muted)', marginTop: 1 }}>›</span>{r}

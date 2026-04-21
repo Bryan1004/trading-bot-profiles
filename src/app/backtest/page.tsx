@@ -27,6 +27,45 @@ function macd(data: number[]) {
   return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
 }
 
+// ✅ Correct Wilder ADX (recursive smoothing, NOT rolling sum)
+function computeADX(highs: number[], lows: number[], closes: number[], period = 14): number[] {
+  const n = closes.length;
+  const adx: number[] = Array(period + 1).fill(20); // seed with neutral value
+
+  let smoothATR = 0, smoothDMp = 0, smoothDMm = 0;
+  // Seed first period
+  for (let i = 1; i <= period; i++) {
+    const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i-1]), Math.abs(lows[i] - closes[i-1]));
+    const up = highs[i] - highs[i-1];
+    const dn = lows[i-1] - lows[i];
+    smoothATR += tr;
+    smoothDMp += (up > dn && up > 0) ? up : 0;
+    smoothDMm += (dn > up && dn > 0) ? dn : 0;
+  }
+
+  let smoothDX = 0;
+  for (let i = period + 1; i < n; i++) {
+    const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i-1]), Math.abs(lows[i] - closes[i-1]));
+    const up = highs[i] - highs[i-1];
+    const dn = lows[i-1] - lows[i];
+    // Wilder smoothing: ATR(n) = ATR(n-1) - ATR(n-1)/period + TR
+    smoothATR = smoothATR - smoothATR / period + tr;
+    smoothDMp = smoothDMp - smoothDMp / period + ((up > dn && up > 0) ? up : 0);
+    smoothDMm = smoothDMm - smoothDMm / period + ((dn > up && dn > 0) ? dn : 0);
+    if (smoothATR === 0) { adx.push(adx[adx.length - 1]); continue; }
+    const diP = (smoothDMp / smoothATR) * 100;
+    const diM = (smoothDMm / smoothATR) * 100;
+    const diSum = diP + diM;
+    const dx = diSum === 0 ? 0 : Math.abs(diP - diM) / diSum * 100;
+    // Wilder smooth the DX into ADX
+    smoothDX = adx.length <= period + 1
+      ? dx
+      : adx[adx.length - 1] * (period - 1) / period + dx / period;
+    adx.push(smoothDX);
+  }
+  return adx;
+}
+
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface TradeLog {
   entryTime: string; exitTime: string;
@@ -48,23 +87,24 @@ interface BacktestResult {
 interface Params {
   symbol: string; interval: string; limit: number;
   ema1: number; ema2: number; rsiP: number;
-  tpRsi1: number; tpRsi2: number; tpRsiS1: number; tpRsiS2: number;
+  tpPct: number; tpQtyPct: number; tsPct: number;
   slPct: number; riskPct: number; cooldown: number; capital: number;
+  adxPeriod: number; adxMin: number;
 }
 
 const DEF: Params = {
-  symbol: 'BTCUSDT', interval: '1h', limit: 1000,
+  symbol: 'BTCUSDT', interval: '4h', limit: 1000,
   ema1: 20, ema2: 55, rsiP: 14,
-  tpRsi1: 70, tpRsi2: 75, tpRsiS1: 30, tpRsiS2: 25,
-  slPct: 2, riskPct: 1, cooldown: 1, capital: 10000,
+  tpPct: 3, tpQtyPct: 50, tsPct: 1.5,
+  slPct: 2, riskPct: 1, cooldown: 3, capital: 10000,
+  adxPeriod: 14, adxMin: 20,
 };
 
 // ══════════════════════════════════════════════════════════════════════════════
-//  策略：EMA20/55 趋势排列 + MACD 金叉/死叉
+//  策略：EMA20/55 趋势排列 + MACD ✅金叉/死叉（瞬时交叉） + ADX 趋势强度
 //
-//  开多：EMA20 > EMA55（多头排列）且 MACD DIF 上穿 DEA（金叉）
-//  开空：EMA20 < EMA55（空头排列）且 MACD DIF 下穿 DEA（死叉）
-//  平仓：反向 MACD 叉 或 EMA 排列反转 或 止损
+//  ✅ 关键修正：入场使用 CROSSOVER（只在穿越的那一根触发），不使用状态判断
+//  ✅ 平仓也使用 CROSSOVER（死叉/金叉那一根），不持续监测状态
 // ══════════════════════════════════════════════════════════════════════════════
 function runBacktest(raw: number[][], p: Params): BacktestResult {
   const ts     = raw.map(k => Math.floor(k[0] / 1000));
@@ -74,6 +114,11 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
   const e55 = ema(closes, p.ema2);
   const rv  = rsi(closes, p.rsiP);
   const { dif, dea, hist } = macd(closes);
+
+  // ADX – correct Wilder implementation
+  const highs  = raw.map(k => k[2]);
+  const lows   = raw.map(k => k[3]);
+  const adxArr = computeADX(highs, lows, closes, p.adxPeriod);
 
   // ── Chart 数据 ──────────────────────────────────────────────────────────────
   const candles:  CandlePoint[] = raw.map((k, i) => ({ time: ts[i], open: k[1], high: k[2], low: k[3], close: k[4] }));
@@ -90,6 +135,7 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
     side: 'LONG' | 'SHORT';
     entry: number; qty: number; sl: number;
     entryTs: number; entryIdx: number;
+    highestPrice: number; tpActive: boolean; tpPrice: number;
   } = null;
   const trades: TradeLog[] = [];
   let cool = 0;
@@ -104,9 +150,16 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
     const bullTrend = e20[i] > e55[i];  // 多头排列
     const bearTrend = e20[i] < e55[i];  // 空头排列
 
-    // ── 2. MACD 状态（不再要求瞬时交叉，只看状态） ─────────────────────────────
-    const macdGolden = dif[i] > dea[i]; // DIF > DEA (多头)
-    const macdDeath  = dif[i] < dea[i]; // DIF < DEA (空头)
+    // ── 2. ✅ MACD 交叉（Crossover — 只在穿越那根触发，非持续状态）────────────
+    const macdCrossUp   = dif[i] > dea[i] && dif[i-1] <= dea[i-1]; // ✅ 金叉（DIF 上穿 DEA）
+    const macdCrossDown = dif[i] < dea[i] && dif[i-1] >= dea[i-1]; // ✅ 死叉（DIF 下穿 DEA）
+
+    // 用于平仓判断的 MACD 状态（已持仓时看趋势有没有翻转）
+    const macdBull = dif[i] > dea[i];
+    const macdBear = dif[i] < dea[i];
+
+    // ── 3. ADX 趋势强度（Wilder 正版）───────────────────────────────────────────
+    const adxOk = adxArr[i] >= p.adxMin;
 
     // ── 平仓 ──────────────────────────────────────────────────────────────────
     if (pos) {
@@ -114,13 +167,45 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
       let exitPrice  = price;
 
       if (pos.side === 'LONG') {
-        if (price <= pos.sl) { exitReason = 'Stop Loss'; exitPrice = pos.sl; }
-        else if (macdDeath)  { exitReason = 'MACD 死叉'; }
-        else if (!bullTrend) { exitReason = 'EMA 空头排列'; }
+        pos.highestPrice = Math.max(pos.highestPrice, price);
+
+        if (!pos.tpActive && price >= pos.tpPrice) {
+          const sellQty = pos.qty * (p.tpQtyPct / 100);
+          capital += (pos.tpPrice - pos.entry) * sellQty;
+          trades.push({
+            entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+            exitTime:  new Date(ts[i]       * 1000).toLocaleString('zh-CN'),
+            entryTs: pos.entryTs, exitTs: ts[i], side: pos.side, entryPrice: pos.entry, exitPrice: pos.tpPrice, pnlPct: p.tpPct, exitReason: '部分止盈'
+          });
+          markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#3b82f6', text: `TP ${p.tpPct}%`, size: 1 });
+          pos.qty -= sellQty;
+          pos.tpActive = true;
+        }
+
+        if (pos.tpActive && price <= pos.highestPrice * (1 - p.tsPct / 100)) { exitReason = '移动止损'; }
+        else if (price <= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
+        else if (macdCrossDown) { exitReason = 'MACD 死叉'; }   // ✅ 用交叉退出
+        else if (!bullTrend)    { exitReason = 'EMA 空头排列'; }
       } else {
-        if (price >= pos.sl) { exitReason = 'Stop Loss'; exitPrice = pos.sl; }
-        else if (macdGolden) { exitReason = 'MACD 金叉'; }
-        else if (!bearTrend) { exitReason = 'EMA 多头排列'; }
+        pos.highestPrice = Math.min(pos.highestPrice, price);
+
+        if (!pos.tpActive && price <= pos.tpPrice) {
+          const sellQty = pos.qty * (p.tpQtyPct / 100);
+          capital += (pos.entry - pos.tpPrice) * sellQty;
+          trades.push({
+            entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+            exitTime:  new Date(ts[i]       * 1000).toLocaleString('zh-CN'),
+            entryTs: pos.entryTs, exitTs: ts[i], side: pos.side, entryPrice: pos.entry, exitPrice: pos.tpPrice, pnlPct: p.tpPct, exitReason: '部分止盈'
+          });
+          markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#3b82f6', text: `TP ${p.tpPct}%`, size: 1 });
+          pos.qty -= sellQty;
+          pos.tpActive = true;
+        }
+
+        if (pos.tpActive && price >= pos.highestPrice * (1 + p.tsPct / 100)) { exitReason = '移动止损'; }
+        else if (price >= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
+        else if (macdCrossUp) { exitReason = 'MACD 金叉'; }     // ✅ 用交叉退出
+        else if (!bearTrend)  { exitReason = 'EMA 多头排列'; }
       }
 
       if (exitReason) {
@@ -149,18 +234,18 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
       }
     }
 
-    // ── 开仓 ──────────────────────────────────────────────────────────────────
+    // ── 开仓：✅ MACD 金叉/死叉 + EMA 趋势 + ADX 强度 ──────────────────────────
     if (!pos) {
-      if (bullTrend && macdGolden) {
+      if (bullTrend && macdCrossUp && adxOk) {              // ✅ 金叉那根才入
         const sl  = price * (1 - p.slPct / 100);
         const qty = (capital * p.riskPct / 100) / (price - sl);
-        pos = { side: 'LONG', entry: price, qty, sl, entryTs: ts[i], entryIdx: i };
-        markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#22c55e', text: 'L', size: 1 });
-      } else if (bearTrend && macdDeath) {
+        pos = { side: 'LONG', entry: price, qty, sl, entryTs: ts[i], entryIdx: i, highestPrice: price, tpActive: false, tpPrice: price * (1 + p.tpPct / 100) };
+        markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#22c55e', text: `L↑ ADX${adxArr[i].toFixed(0)}`, size: 1 });
+      } else if (bearTrend && macdCrossDown && adxOk) {     // ✅ 死叉那根才入
         const sl  = price * (1 + p.slPct / 100);
         const qty = (capital * p.riskPct / 100) / (sl - price);
-        pos = { side: 'SHORT', entry: price, qty, sl, entryTs: ts[i], entryIdx: i };
-        markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#ef4444', text: 'S', size: 1 });
+        pos = { side: 'SHORT', entry: price, qty, sl, entryTs: ts[i], entryIdx: i, highestPrice: price, tpActive: false, tpPrice: price * (1 - p.tpPct / 100) };
+        markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#ef4444', text: `S↓ ADX${adxArr[i].toFixed(0)}`, size: 1 });
       }
     }
 
@@ -213,8 +298,8 @@ export default function BacktestPage() {
   };
 
   const F = ({ label, k, step = 1, type = 'number' }: { label: string; k: keyof Params; step?: number; type?: string }) => (
-    <div className="form-group">
-      <label className="form-label">{label}</label>
+    <div className="form-group" style={{ marginBottom: 12 }}>
+      <label className="form-label" style={{ minHeight: 18, display: 'flex', alignItems: 'flex-end' }}>{label}</label>
       <input className="form-input" type={type} step={step} value={p[k] as number | string} onChange={e => set(k, type === 'number' ? +e.target.value : e.target.value)} />
     </div>
   );
@@ -256,8 +341,12 @@ export default function BacktestPage() {
           <div className="form-row"><F label="EMA 快" k="ema1" /><F label="EMA 慢" k="ema2" /></div>
 
           <div className="divider" />
-          <div className="form-row"><F label="止损 %" k="slPct" step={0.1} /><F label="风险 %" k="riskPct" step={0.1} /></div>
-          <div className="form-row"><F label="冷却 K线" k="cooldown" /><F label="初始资金" k="capital" /></div>
+          <div className="form-row"><F label="止盈涨幅 %" k="tpPct" step={0.1} /><F label="止盈比例 %" k="tpQtyPct" /></div>
+          <div className="form-row"><F label="止损 %" k="slPct" step={0.1} /><F label="移动回撤 %" k="tsPct" step={0.1} /></div>
+          <div className="divider" />
+          <div style={{ fontSize: 11, color: '#f59e0b', fontWeight: 600, padding: '4px 0 2px' }}>📡 ADX 趋势强度过滤器</div>
+          <div className="form-row"><F label="ADX 周期" k="adxPeriod" /><F label="ADX 阈值" k="adxMin" /></div>
+          <div className="form-row"><F label="风险 %" k="riskPct" step={0.1} /><F label="初始资金" k="capital" /></div>
 
           <button className="btn btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: 4 }} onClick={run} disabled={loading}>
             {loading ? <><span className="spinner" /> 运行中...</> : '▶ 运行回测'}
@@ -267,9 +356,9 @@ export default function BacktestPage() {
           {/* 策略说明 */}
           <div style={{ marginTop: 16, padding: '10px 12px', background: 'var(--bg-hover)', borderRadius: 8, fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.7 }}>
             <div style={{ color: 'var(--text-secondary)', fontWeight: 600, marginBottom: 4 }}>📌 策略逻辑</div>
-            <div>🟢 <b>开多</b>：EMA{p.ema1} &gt; EMA{p.ema2} 且 MACD 处于多头状态 (DIF&gt;DEA)</div>
-            <div>🔴 <b>开空</b>：EMA{p.ema1} &lt; EMA{p.ema2} 且 MACD 处于空头状态 (DIF&lt;DEA)</div>
-            <div>⬜ <b>平仓</b>：MACD 翻转反向 / EMA排列反转 / 止损</div>
+            <div>🟢 <b>开多</b>：EMA{p.ema1} &gt; EMA{p.ema2} 且 MACD多头 且 <span style={{color:'#f59e0b'}}>ADX ≥ {p.adxMin}（确认趋势）</span></div>
+            <div>🔴 <b>开空</b>：EMA{p.ema1} &lt; EMA{p.ema2} 且 MACD空头 且 <span style={{color:'#f59e0b'}}>ADX ≥ {p.adxMin}（确认趋势）</span></div>
+            <div style={{ marginTop: 4 }}>🎯 <b>止盈止损</b>：达到 {p.tpPct}% 止盈 {p.tpQtyPct}%，剩余启动移动止损（回撤 {p.tsPct}%）。反向交叉或EMA破坏时原价平盘。</div>
           </div>
         </div>
 
@@ -302,7 +391,7 @@ export default function BacktestPage() {
             </div>
 
             {/* Charts */}
-            <BacktestCharts {...result.chartData} />
+            <BacktestCharts {...result.chartData} syncId="backtestChartRange" />
 
             {/* Trade log */}
             <div className="card">

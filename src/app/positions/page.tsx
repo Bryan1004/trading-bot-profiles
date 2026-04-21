@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback } from 'react';
+import { globalCache } from '@/lib/cache';
 
 interface ActivePosition {
   symbol: string;
@@ -30,27 +31,32 @@ interface ClosedPosition {
 }
 
 export default function PositionsPage() {
-  const [activePositions, setActivePositions] = useState<ActivePosition[]>([]);
-  const [closedPositions, setClosedPositions] = useState<ClosedPosition[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [activePositions, setActivePositions] = useState<ActivePosition[]>(globalCache.activePositions || []);
+  const [closedPositions, setClosedPositions] = useState<ClosedPosition[]>(globalCache.closedPositions || []);
+  const [loading, setLoading] = useState(!globalCache.positionsLoaded);
   const [error, setError] = useState('');
   const [limit, setLimit] = useState(50);
   const [hasMore, setHasMore] = useState(false);
 
   const fetchData = useCallback(async (currentLimit: number) => {
-    setLoading(true);
+    if (!globalCache.positionsLoaded) setLoading(true);
     try {
       const res = await fetch(`/api/positions?limit=${currentLimit}`);
       const json = await res.json();
       if (json.error) {
         setError(json.error);
       } else {
-        setActivePositions(json.activePositions || []);
-        
+        const active = json.activePositions || [];
         const closed = json.closedPositions || [];
+        
+        setActivePositions(active);
         setClosedPositions(closed);
         setHasMore(closed.length >= currentLimit);
         setError('');
+
+        globalCache.activePositions = active;
+        globalCache.closedPositions = closed;
+        globalCache.positionsLoaded = true;
       }
     } catch {
       setError('无法获取持仓信息，请检查网络或 API 配置');
@@ -132,6 +138,7 @@ export default function PositionsPage() {
                       <td style={{ color: isLong ? 'var(--accent-green)' : 'var(--accent-red)', fontWeight: 600 }}>
                         {isLong ? '▲ 做多' : '▼ 做空'}
                       </td>
+                      <td style={{ color: 'var(--text-secondary)' }}>{p.leverage}x</td>
                       <td>{p.size}</td>
                       <td className="td-primary">${p.avgPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
                       <td style={{ color: 'var(--accent-red)', fontWeight: 500 }}>
