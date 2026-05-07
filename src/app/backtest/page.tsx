@@ -81,7 +81,8 @@ interface ChartData {
 }
 interface BacktestResult {
   totalReturn: number; winRate: number; totalTrades: number;
-  profitFactor: number; maxDrawdown: number; sharpe: number;
+  profitFactor: number; maxDrawdown: number; calmar: number; sharpe: number;
+  avgTrade: number;
   trades: TradeLog[]; chartData: ChartData;
 }
 interface Params {
@@ -90,6 +91,7 @@ interface Params {
   tpPct: number; tpQtyPct: number; tsPct: number;
   slPct: number; riskPct: number; cooldown: number; capital: number;
   adxPeriod: number; adxMin: number;
+  startTime?: string; endTime?: string;
 }
 
 const DEF: Params = {
@@ -98,6 +100,7 @@ const DEF: Params = {
   tpPct: 3, tpQtyPct: 50, tsPct: 1.5,
   slPct: 2, riskPct: 1, cooldown: 3, capital: 10000,
   adxPeriod: 14, adxMin: 20,
+  startTime: '', endTime: '',
 };
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -260,13 +263,48 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
   equity.forEach(e => { if (e > peak) peak = e; const d = (peak - e) / peak * 100; if (d > maxDD) maxDD = d; });
   const totalReturn = (capital - p.capital) / p.capital * 100;
 
+  // Calmar ratio
+  const calmar = totalReturn / (maxDD || 1);
+
+  // Sharpe ratio calculation (annualized)
+  let sharpeRatio = 0;
+  if (equity.length > 1) {
+    const returns: number[] = [];
+    for (let i = 1; i < equity.length; i++) {
+      if (equity[i - 1] > 0) {
+        returns.push((equity[i] - equity[i - 1]) / equity[i - 1]);
+      } else {
+        returns.push(0);
+      }
+    }
+    const avgReturn = returns.reduce((a, b) => a + b, 0) / returns.length;
+    const stdDevReturn = Math.sqrt(returns.reduce((a, b) => a + Math.pow(b - avgReturn, 2), 0) / returns.length);
+    
+    let barsPerYear = 365;
+    if (p.interval.endsWith('m')) {
+      barsPerYear = 365 * 24 * 60 / parseInt(p.interval);
+    } else if (p.interval.endsWith('h')) {
+      barsPerYear = 365 * 24 / parseInt(p.interval);
+    } else if (p.interval.endsWith('d')) {
+      barsPerYear = 365 / parseInt(p.interval);
+    }
+    
+    if (stdDevReturn !== 0) {
+      sharpeRatio = (avgReturn / stdDevReturn) * Math.sqrt(barsPerYear);
+    }
+  }
+
+  const avgTrade = trades.length ? trades.reduce((a, b) => a + b.pnlPct, 0) / trades.length : 0;
+
   return {
     totalReturn,
     winRate: trades.length ? wins.length / trades.length * 100 : 0,
     totalTrades: trades.length,
     profitFactor: gl === 0 ? 999 : gp / gl,
     maxDrawdown: maxDD,
-    sharpe: totalReturn / (maxDD || 1),
+    calmar,
+    sharpe: sharpeRatio,
+    avgTrade,
     trades,
     chartData: { candles, ema20: ema20s, ema55: ema55s, rsi: rsiS, macdHist, macdDif, macdDea, markers },
   };
@@ -284,7 +322,16 @@ export default function BacktestPage() {
   const run = async () => {
     setLoading(true); setError(''); setResult(null);
     try {
-      const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${p.symbol}&interval=${p.interval}&limit=${p.limit}`);
+      let url = `https://api.binance.com/api/v3/klines?symbol=${p.symbol}&interval=${p.interval}&limit=${p.limit}`;
+      if (p.startTime) {
+        const startTs = new Date(p.startTime).getTime();
+        if (!isNaN(startTs)) url += `&startTime=${startTs}`;
+      }
+      if (p.endTime) {
+        const endTs = new Date(p.endTime).getTime();
+        if (!isNaN(endTs)) url += `&endTime=${endTs}`;
+      }
+      const res = await fetch(url);
       if (!res.ok) throw new Error('Binance API 请求失败');
       const raw: unknown[][] = await res.json();
       const klines = raw.map(k => [
@@ -346,6 +393,12 @@ export default function BacktestPage() {
           <div className="divider" />
           <div style={{ fontSize: 11, color: '#f59e0b', fontWeight: 600, padding: '4px 0 2px' }}>📡 ADX 趋势强度过滤器</div>
           <div className="form-row"><F label="ADX 周期" k="adxPeriod" /><F label="ADX 阈值" k="adxMin" /></div>
+          <div className="divider" />
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, padding: '4px 0 2px' }}>📅 时间范围 (可选)</div>
+          <div style={{ marginTop: 8 }}>
+            <F label="开始日期" k="startTime" type="date" />
+            <F label="结束日期" k="endTime" type="date" />
+          </div>
           <div className="form-row"><F label="风险 %" k="riskPct" step={0.1} /><F label="初始资金" k="capital" /></div>
 
           <button className="btn btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: 4 }} onClick={run} disabled={loading}>
@@ -374,14 +427,16 @@ export default function BacktestPage() {
             </div>
           ) : (<>
             {/* Stats */}
-            <div className="grid-3" style={{ marginBottom: 12 }}>
+            <div className="grid-4" style={{ marginBottom: 12 }}>
               {[
                 { label: '总收益率', v: `${result.totalReturn >= 0 ? '+' : ''}${result.totalReturn.toFixed(2)}%`, c: result.totalReturn >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' },
                 { label: '胜率',     v: `${result.winRate.toFixed(1)}%`,    c: result.winRate >= 50 ? 'var(--accent-green)' : 'var(--accent-red)' },
                 { label: '总交易数', v: String(result.totalTrades),         c: 'var(--text-primary)' },
                 { label: '盈亏比',   v: result.profitFactor.toFixed(2),     c: result.profitFactor >= 1.5 ? 'var(--accent-green)' : 'var(--accent-yellow)' },
                 { label: '最大回撤', v: `-${result.maxDrawdown.toFixed(2)}%`,c: result.maxDrawdown > 20 ? 'var(--accent-red)' : 'var(--accent-yellow)' },
-                { label: '综合评分', v: result.sharpe.toFixed(2),           c: result.sharpe >= 1 ? 'var(--accent-green)' : 'var(--text-secondary)' },
+                { label: '收益回撤比', v: result.calmar.toFixed(2),         c: result.calmar >= 1 ? 'var(--accent-green)' : 'var(--text-secondary)' },
+                { label: 'Sharpe Ratio', v: result.sharpe.toFixed(2),       c: result.sharpe >= 1 ? 'var(--accent-green)' : 'var(--text-secondary)' },
+                { label: '单笔平均', v: `${result.avgTrade >= 0 ? '+' : ''}${result.avgTrade.toFixed(2)}%`, c: result.avgTrade >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' },
               ].map(({ label, v, c }) => (
                 <div className="stat-card" key={label}>
                   <div className="stat-label">{label}</div>

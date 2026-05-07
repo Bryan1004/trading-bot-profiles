@@ -30,33 +30,42 @@ interface ClosedPosition {
   updatedTime: number;
 }
 
+// 默认最近 28 天
+function defaultDates() {
+  const end   = new Date();
+  const start = new Date(Date.now() - 28 * 24 * 60 * 60 * 1000);
+  const fmt   = (d: Date) => d.toISOString().slice(0, 10);
+  return { start: fmt(start), end: fmt(end) };
+}
+
 export default function PositionsPage() {
   const [activePositions, setActivePositions] = useState<ActivePosition[]>(globalCache.activePositions || []);
   const [closedPositions, setClosedPositions] = useState<ClosedPosition[]>(globalCache.closedPositions || []);
   const [loading, setLoading] = useState(!globalCache.positionsLoaded);
-  const [error, setError] = useState('');
-  const [limit, setLimit] = useState(50);
-  const [hasMore, setHasMore] = useState(false);
+  const [error, setError]     = useState('');
 
-  const fetchData = useCallback(async (currentLimit: number) => {
-    if (!globalCache.positionsLoaded) setLoading(true);
+  const def = defaultDates();
+  const [startDate, setStartDate] = useState(def.start);
+  const [endDate,   setEndDate]   = useState(def.end);
+
+  const fetchData = useCallback(async (start: string, end: string) => {
+    setLoading(true);
     try {
-      const res = await fetch(`/api/positions?limit=${currentLimit}`);
+      const startTs = new Date(start).getTime();
+      const endTs   = new Date(end).getTime() + 24 * 60 * 60 * 1000 - 1; // 包含结束当天
+      const res  = await fetch(`/api/positions?startTime=${startTs}&endTime=${endTs}`);
       const json = await res.json();
       if (json.error) {
         setError(json.error);
       } else {
         const active = json.activePositions || [];
         const closed = json.closedPositions || [];
-        
         setActivePositions(active);
         setClosedPositions(closed);
-        setHasMore(closed.length >= currentLimit);
         setError('');
-
-        globalCache.activePositions = active;
-        globalCache.closedPositions = closed;
-        globalCache.positionsLoaded = true;
+        globalCache.activePositions  = active;
+        globalCache.closedPositions  = closed;
+        globalCache.positionsLoaded  = true;
       }
     } catch {
       setError('无法获取持仓信息，请检查网络或 API 配置');
@@ -65,27 +74,76 @@ export default function PositionsPage() {
     }
   }, []);
 
+  // 获取机器人状态并控制刷新
   useEffect(() => {
-    fetchData(limit);
-    const iv = setInterval(() => fetchData(limit), 10_000);
-    return () => clearInterval(iv);
-  }, [fetchData, limit]);
+    let timer: NodeJS.Timeout;
+    
+    const checkAndFetch = async () => {
+      try {
+        // 先检查机器人是否在运行
+        const statusRes = await fetch('/api/trades');
+        const statusJson = await statusRes.json();
+        const isRunning = statusJson.isRunning;
 
-  const loadMore = () => {
-    setLimit(prev => prev + 50);
-  };
+        // 执行数据抓取
+        await fetchData(startDate, endDate);
+
+        // 如果机器人还在运行，设置下一次刷新
+        if (isRunning) {
+          timer = setTimeout(checkAndFetch, 15_000);
+        } else {
+          console.log('Bot is stopped, pausing auto-refresh on positions page.');
+        }
+      } catch (e) {
+        console.error('Failed to sync bot status:', e);
+        // 出错时默认试一次
+        timer = setTimeout(checkAndFetch, 30_000);
+      }
+    };
+
+    checkAndFetch();
+    return () => clearTimeout(timer);
+  }, [fetchData, startDate, endDate]);
+
+
+  const totalClosedPnl = closedPositions.reduce((s, p) => s + p.closedPnl, 0);
 
   return (
     <>
       <div className="page-header">
-        <div className="header-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="header-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div>
             <h2>持仓与历史盈亏</h2>
             <p>实时监控当前正在跑的单与历史平仓记录</p>
           </div>
-          <button className="btn btn-outline" onClick={() => fetchData(limit)} disabled={loading}>
-            {loading ? <><span className="spinner" /> 刷新中</> : '🔄 刷新数据'}
-          </button>
+          {/* 日期筛选 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>平仓时间范围：</span>
+            <input
+              type="date" value={startDate}
+              onChange={e => setStartDate(e.target.value)}
+              className="form-input"
+              style={{ width: 140, padding: '5px 8px', fontSize: 12 }}
+            />
+            <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>→</span>
+            <input
+              type="date" value={endDate}
+              onChange={e => setEndDate(e.target.value)}
+              className="form-input"
+              style={{ width: 140, padding: '5px 8px', fontSize: 12 }}
+            />
+            <button
+              className="btn btn-primary"
+              style={{ padding: '5px 14px', fontSize: 12 }}
+              onClick={() => fetchData(startDate, endDate)}
+              disabled={loading}
+            >
+              {loading ? <><span className="spinner" style={{ width: 12, height: 12 }} /> 查询中</> : '🔍 查询'}
+            </button>
+            <button className="btn btn-outline" style={{ padding: '5px 12px', fontSize: 12 }} onClick={() => fetchData(startDate, endDate)} disabled={loading}>
+              🔄
+            </button>
+          </div>
         </div>
       </div>
 
@@ -99,6 +157,7 @@ export default function PositionsPage() {
       <div className="card section">
         <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span>正在跑的单 (当前持仓)</span>
+          {loading && <span className="spinner" style={{ width: 14, height: 14 }} />}
         </div>
         <div className="data-table-wrap">
           <table className="data-table">
@@ -118,20 +177,17 @@ export default function PositionsPage() {
             <tbody>
               {activePositions.length === 0 && !loading && !error ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
+                  <td colSpan={9} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
                     当前没有正在跑的订单
                   </td>
                 </tr>
               ) : (
                 activePositions.map((p, i) => {
-                  const isLong = p.side === 'Buy';
+                  const isLong   = p.side === 'Buy';
                   const pnlColor = p.unrealisedPnl > 0 ? 'var(--accent-green)' : p.unrealisedPnl < 0 ? 'var(--accent-red)' : 'var(--text-primary)';
-                  const pnlSign = p.unrealisedPnl > 0 ? '+' : '';
-                  
-                  // 计算建议止盈 (基于 1:2 盈亏比) 
-                  const slDist = Math.abs(p.avgPrice - (p.stopLoss || 0));
-                  const targetTp = isLong ? p.avgPrice + (slDist * 2) : p.avgPrice - (slDist * 2);
-
+                  const pnlSign  = p.unrealisedPnl > 0 ? '+' : '';
+                  const slDist   = Math.abs(p.avgPrice - (p.stopLoss || 0));
+                  const targetTp = isLong ? p.avgPrice + slDist * 2 : p.avgPrice - slDist * 2;
                   return (
                     <tr key={i}>
                       <td style={{ fontWeight: 600 }}>{p.symbol}</td>
@@ -161,10 +217,18 @@ export default function PositionsPage() {
         </div>
       </div>
 
-      {/* ── 已平仓的历史与盈亏 ── */}
+      {/* ── 已平仓历史 ── */}
       <div className="card">
         <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span>已平仓记录与盈亏 (显示 {closedPositions.length} 笔)</span>
+          <span>已平仓记录与盈亏 ({closedPositions.length} 笔 · {startDate} → {endDate})</span>
+          {closedPositions.length > 0 && (
+            <span style={{
+              fontSize: 13, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace',
+              color: totalClosedPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)',
+            }}>
+              累计实现盈亏：{totalClosedPnl >= 0 ? '+' : ''}{totalClosedPnl.toFixed(2)} USDT
+            </span>
+          )}
         </div>
         <div className="data-table-wrap">
           <table className="data-table">
@@ -173,7 +237,7 @@ export default function PositionsPage() {
                 <th>平仓时间</th>
                 <th>交易对</th>
                 <th>平仓前方向</th>
-                <th>平仓数量</th>
+                <th>数量</th>
                 <th>开仓均价</th>
                 <th>平仓均价</th>
                 <th>实现盈亏 (USDT)</th>
@@ -183,17 +247,14 @@ export default function PositionsPage() {
               {closedPositions.length === 0 && !loading && !error ? (
                 <tr>
                   <td colSpan={7} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
-                    暂无已平仓的盈亏记录
+                    该时间段内暂无已平仓记录
                   </td>
                 </tr>
               ) : (
                 closedPositions.map((p, i) => {
-                  // 根据盈亏和价格变动方向准确推导仓位方向
-                  const isLong = p.closedPnl > 0 
-                    ? (p.avgExitPrice > p.avgEntryPrice) 
-                    : (p.avgExitPrice < p.avgEntryPrice);
+                  const isLong   = p.side === 'Buy';
                   const pnlColor = p.closedPnl > 0 ? 'var(--accent-green)' : p.closedPnl < 0 ? 'var(--accent-red)' : 'var(--text-primary)';
-                  const pnlSign = p.closedPnl > 0 ? '+' : '';
+                  const pnlSign  = p.closedPnl > 0 ? '+' : '';
                   return (
                     <tr key={`${p.orderId}-${i}`}>
                       <td style={{ color: 'var(--text-secondary)' }}>
@@ -201,7 +262,7 @@ export default function PositionsPage() {
                       </td>
                       <td style={{ fontWeight: 600 }}>{p.symbol}</td>
                       <td style={{ color: isLong ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                        {isLong ? '多单 (Long)' : '空单 (Short)'}
+                        {isLong ? '多单' : '空单'}
                       </td>
                       <td>{p.qty}</td>
                       <td className="td-primary">${p.avgEntryPrice.toLocaleString(undefined, { maximumFractionDigits: 4 })}</td>
@@ -216,16 +277,7 @@ export default function PositionsPage() {
             </tbody>
           </table>
         </div>
-        
-        {hasMore && !loading && (
-          <div style={{ padding: '16px', textAlign: 'center', borderTop: '1px solid var(--border)' }}>
-            <button className="btn btn-outline" style={{ minWidth: 200 }} onClick={loadMore}>
-              📂 加载更多 (每页 50 笔)
-            </button>
-          </div>
-        )}
-        
-        {loading && closedPositions.length > 0 && (
+        {loading && (
           <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)' }}>
             <span className="spinner" style={{ marginRight: 8 }} /> 加载历史中...
           </div>

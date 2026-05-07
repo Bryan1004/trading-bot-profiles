@@ -54,9 +54,6 @@ export async function GET(req: Request) {
   const paramsAcc: Record<string, string> = { category: 'linear', settleCoin: 'USDT' };
   if (symbol) paramsAcc.symbol = symbol;
 
-  const paramsClosed: Record<string, string> = { category: 'linear', limit };
-  if (symbol) paramsClosed.symbol = symbol;
-
   const endpoints = [
     { url: 'https://api.bybit.com',      label: 'LIVE' },
     { url: 'https://api-demo.bybit.com', label: 'DEMO' },
@@ -65,61 +62,106 @@ export async function GET(req: Request) {
   let lastError = '';
 
   for (const { url: baseUrl, label } of endpoints) {
-    let posJson, closedJson;
     try {
-      posJson = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/position/list', paramsAcc);
-      closedJson = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/position/closed-pnl', paramsClosed);
+      // ── 1. 活跃仓位 ────────────────────────────────────────────────────────────
+      const posJson = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/position/list', paramsAcc);
+
+      if (INVALID_KEY_CODES.has(posJson.retCode)) {
+        lastError = `${label}: ${posJson.retMsg}`;
+        continue;
+      }
+      if (posJson.retCode !== 0) {
+        return NextResponse.json({ error: `Bybit ${label}: ${posJson.retMsg}` }, { status: 400 });
+      }
+
+      const posList = (posJson.result?.list as any[]) || [];
+      const activePositions = posList.filter(p => parseFloat(p.size) > 0).map(p => ({
+        symbol:        p.symbol,
+        side:          p.side,
+        size:          parseFloat(p.size),
+        avgPrice:      parseFloat(p.avgPrice),
+        positionValue: parseFloat(p.positionValue),
+        unrealisedPnl: parseFloat(p.unrealisedPnl),
+        markPrice:     parseFloat(p.markPrice),
+        leverage:      parseFloat(p.leverage),
+        stopLoss:      parseFloat(p.stopLoss || '0'),
+        takeProfit:    parseFloat(p.takeProfit || '0'),
+        createdTime:   parseInt(p.createdTime),
+      }));
+
+      // ── 2. 平仓记录：分窗口拉取（默认4个窗口≈28天，可通过 startTime/endTime 自定义）──
+      const windowMs   = 7 * 24 * 60 * 60 * 1000;
+      const customStart = url.searchParams.get('startTime');
+      const customEnd   = url.searchParams.get('endTime');
+      const allClosed: any[] = [];
+
+      if (customStart && customEnd) {
+        // 自定义时间段：按 7 天分割，最多 12 个窗口（约 3 个月）
+        let endTs   = parseInt(customEnd);
+        const startTs = parseInt(customStart);
+        while (endTs > startTs) {
+          const segStart = Math.max(startTs, endTs - windowMs + 60_000);
+          const paramsClosed: Record<string, string> = {
+            category: 'linear', limit: '50',
+            startTime: segStart.toString(), endTime: endTs.toString(),
+          };
+          if (symbol) paramsClosed.symbol = symbol;
+          const j = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/position/closed-pnl', paramsClosed);
+          if (j.retCode === 0 && j.result?.list) allClosed.push(...j.result.list);
+          endTs = segStart - 60_000;
+        }
+      } else {
+        // 默认：固定 4 个 7 天窗口（约 28 天）
+        let endTime = Date.now();
+        for (let w = 0; w < 4; w++) {
+          const startTime = endTime - windowMs + 60_000;
+          const paramsClosed: Record<string, string> = {
+            category: 'linear', limit: '50',
+            startTime: startTime.toString(), endTime: endTime.toString(),
+          };
+          if (symbol) paramsClosed.symbol = symbol;
+          const j = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/position/closed-pnl', paramsClosed);
+          if (j.retCode === 0 && j.result?.list) allClosed.push(...j.result.list);
+          endTime = startTime - 60_000;
+        }
+      }
+
+
+      // 去重 + 排序
+      const seenOrders = new Set<string>();
+      const closedPositions = allClosed
+        .filter((p: any) => {
+          if (seenOrders.has(p.orderId)) return false;
+          seenOrders.add(p.orderId);
+          return true;
+        })
+        .map((p: any) => ({
+          orderId:       p.orderId,
+          symbol:        p.symbol,
+          side:          p.side,
+          qty:           parseFloat(p.qty),
+          orderPrice:    parseFloat(p.orderPrice),
+          orderType:     p.orderType,
+          closedPnl:     parseFloat(p.closedPnl),
+          avgEntryPrice: parseFloat(p.avgEntryPrice),
+          avgExitPrice:  parseFloat(p.avgExitPrice),
+          createdTime:   parseInt(p.createdTime),
+          updatedTime:   parseInt(p.updatedTime),
+        }))
+        .sort((a: any, b: any) => b.updatedTime - a.updatedTime);
+
+      return NextResponse.json({
+        environment: label,
+        activePositions,
+        closedPositions,
+      });
+
     } catch {
       lastError = `${label} 环境连接超时`;
       continue;
     }
-
-    if (INVALID_KEY_CODES.has(posJson.retCode) || INVALID_KEY_CODES.has(closedJson.retCode)) {
-      lastError = `${label}: ${posJson.retCode !== 0 ? posJson.retMsg : closedJson.retMsg}`;
-      continue;
-    }
-    
-    if (posJson.retCode !== 0) {
-      return NextResponse.json({ error: `Bybit ${label}: ${posJson.retMsg}` }, { status: 400 });
-    }
-
-    const posList = (posJson.result?.list as any[]) || [];
-    // Only return those with size > 0
-    const activePositions = posList.filter(p => parseFloat(p.size) > 0).map(p => ({
-      symbol: p.symbol,
-      side: p.side,
-      size: parseFloat(p.size),
-      avgPrice: parseFloat(p.avgPrice),
-      positionValue: parseFloat(p.positionValue),
-      unrealisedPnl: parseFloat(p.unrealisedPnl),
-      markPrice: parseFloat(p.markPrice),
-      leverage: parseFloat(p.leverage),
-      stopLoss: parseFloat(p.stopLoss || '0'),
-      takeProfit: parseFloat(p.takeProfit || '0'),
-      createdTime: parseInt(p.createdTime),
-    }));
-
-    const closedList = (closedJson.result?.list as any[]) || [];
-    const closedPositions = closedList.map(p => ({
-      orderId: p.orderId,
-      symbol: p.symbol,
-      side: p.side, // This is the direction of the closed position
-      qty: parseFloat(p.qty),
-      orderPrice: parseFloat(p.orderPrice),
-      orderType: p.orderType,
-      closedPnl: parseFloat(p.closedPnl),
-      avgEntryPrice: parseFloat(p.avgEntryPrice),
-      avgExitPrice: parseFloat(p.avgExitPrice),
-      createdTime: parseInt(p.createdTime),
-      updatedTime: parseInt(p.updatedTime),
-    }));
-
-    return NextResponse.json({
-      environment: label,
-      activePositions,
-      closedPositions,
-    });
   }
 
   return NextResponse.json({ error: lastError || 'LIVE/DEMO 均无法验证 API Key' }, { status: 400 });
 }
+

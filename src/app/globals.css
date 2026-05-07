@@ -513,6 +513,18 @@ html, body {
   background: var(--bg-card);
 }
 
+/* Date input calendar icon styling */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.6);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+}
+input[type="date"]::-webkit-calendar-picker-indicator:hover {
+  filter: invert(0.9);
+  background: var(--bg-card-hover);
+}
+
 .form-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

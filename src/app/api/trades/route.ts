@@ -46,17 +46,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'API Key 未配置' }, { status: 400 });
   }
 
-  // 可选：通过 query params 筛选交易对和数量
   const url     = new URL(req.url);
-  const symbol  = url.searchParams.get('symbol')  ?? 'BTCUSDT';
-  const limit   = url.searchParams.get('limit')   ?? '50';
-
-  const params: Record<string, string> = {
-    category: 'linear',   // USDT 永续合约
-    symbol,
-    limit,
-  };
-
+  const symbol  = url.searchParams.get('symbol') ?? 'BTCUSDT';
+  
   const endpoints = [
     { url: 'https://api.bybit.com',      label: 'LIVE' },
     { url: 'https://api-demo.bybit.com', label: 'DEMO' },
@@ -65,49 +57,80 @@ export async function GET(req: Request) {
   let lastError = '';
 
   for (const { url: baseUrl, label } of endpoints) {
-    let json: Record<string, unknown>;
+    let allList: any[] = [];
+    let success = false;
+    
     try {
-      json = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/execution/list', params);
-    } catch {
-      lastError = `${label} 环境连接超时`;
+      // Bybit 限制单次查询跨度 7 天。我们循环抓取最近 4 个 7 天（约 28-30 天）
+      const windowMs = 7 * 24 * 60 * 60 * 1000;
+      let endTime = Date.now();
+      
+      for (let i = 0; i < 4; i++) {
+        const startTime = endTime - windowMs + 60000; // 加 1 分钟余量
+        const params: Record<string, string> = {
+          category: 'linear',
+          symbol,
+          limit: '100',
+          startTime: startTime.toString(),
+          endTime: endTime.toString(),
+        };
+
+        const json = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/execution/list', params);
+        
+        if (json.retCode === 0) {
+          success = true;
+          if (json.result?.list) {
+            allList = allList.concat(json.result.list);
+          }
+          // 更新下一轮的结束时间为本轮的开始时间
+          endTime = startTime - 60000;
+        } else if (INVALID_KEY_CODES.has(json.retCode)) {
+          lastError = `${label}: ${json.retMsg}`;
+          break; // 跳出时间循环，尝试下一个 endpoint
+        } else {
+          lastError = `${label}: ${json.retMsg} (${json.retCode})`;
+          break;
+        }
+      }
+    } catch (err: any) {
+      lastError = `${label} 连接异常: ${err.message}`;
       continue;
     }
 
-    const retCode = json.retCode as number;
-    if (INVALID_KEY_CODES.has(retCode)) {
-      lastError = `${label}: ${json.retMsg}`;
-      continue;
+    if (!success && lastError) continue;
+    if (success) {
+      // ── 解析并去重成交记录 ───────────────────────────────────────────────────────────
+      const seen = new Set();
+      const trades = allList
+        .map(t => ({
+          execId:    t.execId,
+          orderId:   t.orderId,
+          symbol:    t.symbol,
+          side:      t.side,
+          orderType: t.orderType || 'UNKNOWN',
+          execType:  t.execType || 'Trade',
+          execPrice: parseFloat(t.execPrice  ?? '0'),
+          execQty:   parseFloat(t.execQty   ?? '0'),
+          execValue: parseFloat(t.execValue ?? '0'),
+          execTime:  parseInt(t.execTime     ?? '0'),
+          closedSize: parseFloat(t.closedSize ?? '0'),
+          isMaker:   t.isMaker === '1',
+          orderLinkId: t.orderLinkId || '',
+        }))
+        .filter(t => {
+          if (seen.has(t.execId)) return false;
+          seen.add(t.execId);
+          return true;
+        })
+        .sort((a, b) => a.execTime - b.execTime);
+
+      return NextResponse.json({
+        environment: label,
+        symbol,
+        trades,
+      });
     }
-    if (retCode !== 0) {
-      return NextResponse.json({ error: `Bybit ${label}: ${json.retMsg} (${retCode})` }, { status: 400 });
-    }
-
-    // ── 解析成交记录 ───────────────────────────────────────────────────────────
-    const result = json.result as Record<string, unknown>;
-    const list   = (result?.list as Record<string, string>[]) ?? [];
-
-    const trades = list.map(t => ({
-      execId:    t.execId,
-      orderId:   t.orderId,
-      symbol:    t.symbol,
-      side:      t.side,           // 'Buy' | 'Sell'
-      orderType: t.orderType || 'UNKNOWN',  // 回退显示
-      execType:  t.execType || 'Trade',    // 'Trade' | 'Funding' | 'Adl' etc.
-      execPrice: parseFloat(t.execPrice  ?? '0'),
-      execQty:   parseFloat(t.execQty   ?? '0'),
-      execValue: parseFloat(t.execValue ?? '0'),
-      execTime:  parseInt(t.execTime     ?? '0'),    // ms 时间戳
-      closedSize: parseFloat(t.closedSize ?? '0'),   // > 0 表示是平仓
-      isMaker:   t.isMaker === '1',
-      orderLinkId: t.orderLinkId || '',            // 新增来源标识
-    })).sort((a, b) => a.execTime - b.execTime);     // 按时间升序
-
-    return NextResponse.json({
-      environment: label,
-      symbol,
-      trades,
-    });
   }
 
-  return NextResponse.json({ error: lastError || 'LIVE/DEMO 均无法验证 API Key' }, { status: 400 });
+  return NextResponse.json({ error: lastError || '无法获取交易记录' }, { status: 400 });
 }

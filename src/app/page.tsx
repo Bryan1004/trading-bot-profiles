@@ -106,9 +106,11 @@ export default function HomePage() {
   const [balance, setBalance]         = useState<BalanceData | null>(globalCache.dashboardBalance || null);
   const [balanceError, setBalanceError]     = useState('');
   const [balanceLoading, setBalanceLoading] = useState(!globalCache.dashboardLoaded);
-  const [showBalance, setShowBalance]       = useState(globalCache.dashboardShowBalance || false);
+  const [showBalance, setShowBalance]       = useState(globalCache.dashboardShowBalance !== undefined ? globalCache.dashboardShowBalance : true);
   const [toggleLoading, setToggleLoading]   = useState(false);
   const [toggleError, setToggleError]       = useState('');
+  const [closeAllLoading, setCloseAllLoading] = useState(false);
+  const [closeAllMsg, setCloseAllMsg]         = useState('');
   const [chartData, setChartData]           = useState<ChartData | null>(globalCache.dashboardChartData || null);
   const [realTradesLoaded, setRealTradesLoaded] = useState(globalCache.realTradesLoaded || false);
   const lastExecRef                 = useRef<number>(globalCache.lastExecTime || 0);
@@ -203,7 +205,7 @@ export default function HomePage() {
       }
 
       const res = await fetch(
-        `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${currentInterval}&limit=200`
+        `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${currentInterval}&limit=500`
       );
       if (!res.ok) throw new Error('Binance API error');
       const klines = await res.json();
@@ -393,6 +395,39 @@ export default function HomePage() {
     }
   };
 
+  const handleCloseAll = async () => {
+    const confirmed = window.confirm(
+      '⚠️ 确认一键平仓？\n\n这将立即以市价关闭所有活跃仓位并撤销所有挂单，操作不可撤回。'
+    );
+    if (!confirmed) return;
+
+    setCloseAllLoading(true);
+    setCloseAllMsg('');
+    try {
+      const res  = await fetch('/api/close-all', { method: 'POST' });
+      const json = await res.json();
+      if (json.error) {
+        setCloseAllMsg(`❌ ${json.error}`);
+      } else {
+        const successCount = (json.closed as any[]).filter((c: any) => c.success).length;
+        const failCount    = (json.closed as any[]).filter((c: any) => !c.success).length;
+        setCloseAllMsg(
+          failCount > 0
+            ? `⚠ 已平仓 ${successCount} 个，${failCount} 个失败`
+            : `✅ ${json.message}`
+        );
+        // 刷新余额和仓位
+        fetchBalance();
+      }
+    } catch {
+      setCloseAllMsg('❌ 网络错误，请重试');
+    } finally {
+      setCloseAllLoading(false);
+      // 5秒后清除消息
+      setTimeout(() => setCloseAllMsg(''), 5000);
+    }
+  };
+
   const signalColor = data?.signal === 'LONG'  ? 'var(--accent-green)'
                     : data?.signal === 'SHORT' ? 'var(--accent-red)'
                     : 'var(--text-muted)';
@@ -415,6 +450,25 @@ export default function HomePage() {
                 更新 {data.lastUpdated} · 每60s刷新
               </span>
             )}
+            {/* 一键平仓按钮 */}
+            <button
+              onClick={handleCloseAll}
+              disabled={closeAllLoading}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 5,
+                padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600,
+                border: '1px solid rgba(239,68,68,0.4)',
+                background: closeAllLoading ? 'rgba(239,68,68,0.05)' : 'rgba(239,68,68,0.1)',
+                color: 'var(--accent-red)', cursor: closeAllLoading ? 'not-allowed' : 'pointer',
+                opacity: closeAllLoading ? 0.6 : 1, transition: 'all 0.15s',
+              }}
+              title="立即以市价平掉所有持仓并撤销所有挂单"
+            >
+              {closeAllLoading
+                ? <><span className="spinner" style={{ width: 12, height: 12, borderTopColor: 'var(--accent-red)' }} /> 平仓中...</>
+                : '⚡ 一键平仓'
+              }
+            </button>
             <label className="toggle-wrap">
               <label className="toggle" style={{ opacity: toggleLoading ? 0.5 : 1 }}>
                 <input type="checkbox" checked={botActive} onChange={toggleBot} disabled={toggleLoading} />
@@ -438,6 +492,17 @@ export default function HomePage() {
           <div style={{ marginTop: 8, padding: '8px 12px', background: 'var(--accent-red-dim)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 7, fontSize: 12, color: 'var(--accent-red)', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span>🔒</span>
             <span><b>无法启动：</b>{toggleError}</span>
+          </div>
+        )}
+        {closeAllMsg && (
+          <div style={{
+            marginTop: 8, padding: '8px 12px',
+            background: closeAllMsg.startsWith('✅') ? 'var(--accent-green-dim)' : 'var(--accent-red-dim)',
+            border: `1px solid ${closeAllMsg.startsWith('✅') ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}`,
+            borderRadius: 7, fontSize: 12,
+            color: closeAllMsg.startsWith('✅') ? 'var(--accent-green)' : 'var(--accent-red)',
+          }}>
+            {closeAllMsg}
           </div>
         )}
       </div>
@@ -520,27 +585,68 @@ export default function HomePage() {
       </div>
 
       {/* ── 信号面板 ── */}
-      <div className="section">
-        <div className="signal-main">
-          <span className="signal-icon">{signalIcon}</span>
-          <div style={{ flex: 1 }}>
-            <div className="signal-direction" style={{ color: signalColor }}>
-              {data?.signal === 'LONG'  ? '做多信号'
-               : data?.signal === 'SHORT' ? '做空信号'
-               : '无信号'}
+      <div className="section" style={{ marginBottom: 16 }}>
+        <div className="card" style={{ padding: '16px 20px' }}>
+          <div className="signal-main" style={{ borderBottom: data ? '1px solid var(--border)' : 'none', paddingBottom: data ? 16 : 0, marginBottom: data ? 16 : 0 }}>
+            <span className="signal-icon">{signalIcon}</span>
+            <div style={{ flex: 1 }}>
+              <div className="signal-direction" style={{ color: signalColor }}>
+                {data?.signal === 'LONG'  ? '做多信号'
+                 : data?.signal === 'SHORT' ? '做空信号'
+                 : '无信号'}
+              </div>
+              <div className="signal-reason">{data?.signalReason ?? '正在等待数据同步...'}</div>
             </div>
-            <div className="signal-reason">{data?.signalReason ?? '加载中...'}</div>
-          </div>
-          <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-primary)' }}>
-              {data ? `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '---'}
+            <div style={{ textAlign: 'right' }}>
+              <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-primary)' }}>
+                {data ? `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '---'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>BTC/USDT · {intervalTime.toUpperCase()}</div>
             </div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>BTC/USDT · {intervalTime.toUpperCase()}</div>
           </div>
+
+          {/* 这里的条件检查直接整合在状态栏下方 */}
+          {data && (
+            <div className="grid-2" style={{ gap: 30 }}>
+              {/* 多头诊断 */}
+              <div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent-green)', marginBottom: 8, opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Bullish Check
+                </div>
+                <div className="condition-list">
+                  {data.conditions.filter(c => c.label.includes('多') || c.label.includes('EMA >') || c.label.includes('RSI <')).map((c, i) => (
+                    <div key={i} className={`condition-item ${c.met === true ? 'met' : c.met === 'partial' ? 'partial' : 'unmet'}`} style={{ fontSize: 12, padding: '4px 0' }}>
+                      <div className={`check-icon ${c.met === true ? 'met' : c.met === 'partial' ? 'partial' : 'unmet'}`} style={{ width: 16, height: 16, fontSize: 10 }}>
+                        {c.met === true ? '✓' : c.met === 'partial' ? '~' : '×'}
+                      </div>
+                      {c.label}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* 空头诊断 */}
+              <div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent-red)', marginBottom: 8, opacity: 0.8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Bearish Check
+                </div>
+                <div className="condition-list">
+                  {data.conditions.filter(c => c.label.includes('空') || c.label.includes('EMA <') || c.label.includes('RSI >')).map((c, i) => (
+                    <div key={i} className={`condition-item ${c.met === true ? 'met' : c.met === 'partial' ? 'partial' : 'unmet'}`} style={{ fontSize: 12, padding: '4px 0' }}>
+                      <div className={`check-icon ${c.met === true ? 'met' : c.met === 'partial' ? 'partial' : 'unmet'}`} style={{ width: 16, height: 16, fontSize: 10 }}>
+                        {c.met === true ? '✓' : c.met === 'partial' ? '~' : '×'}
+                      </div>
+                      {c.label}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* ── K 线图时间选择与可视化 ── */}
+      {/* ── K 线图 ── */}
       <div className="section" style={{ marginBottom: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px 10px 4px' }}>
           <div style={{ display: 'flex', gap: 6 }}>
@@ -565,48 +671,20 @@ export default function HomePage() {
             ))}
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            当前监控：<b>{symbol}</b>
+            监控：<b>{symbol}</b>
           </div>
         </div>
         {chartData && <BacktestCharts {...chartData} syncId="dashboardChartRange" />}
       </div>
 
-      {/* ── 指标卡片 ── */}
-      <div className="grid-4">
-        {[
-          { label: 'EMA 20',    value: data ? data.ema20.toFixed(1)    : '---', dot: data ? (data.ema20 > data.ema55 ? 'green' : 'red') : 'gray' },
-          { label: 'EMA 55',    value: data ? data.ema55.toFixed(1)    : '---', dot: 'blue' },
-          { label: 'RSI (14)',  value: data ? data.rsi.toFixed(1)      : '---', dot: data ? (data.rsi < 30 ? 'green' : data.rsi > 70 ? 'red' : 'yellow') : 'gray' },
-          { label: 'MACD Hist', value: data ? data.macdHist.toFixed(2) : '---', dot: data ? (data.macdHist > 0 ? 'green' : 'red') : 'gray' },
-        ].map(({ label, value, dot }) => (
-          <div className="stat-card" key={label}>
-            <div className="stat-label">
-              <span className={`indicator-dot dot-${dot}`} />
-              {label}
-            </div>
-            <div className="stat-value" style={{ fontSize: 18 }}>{value}</div>
-          </div>
-        ))}
-      </div>
-
-      {/* ── 条件检查 + 指标详情 ── */}
       <div className="grid-2">
         <div className="card">
-          <div className="card-header">信号条件检查</div>
-          <div className="condition-list">
-            {data ? data.conditions.map((c, i) => (
-              <div key={i} className={`condition-item ${c.met === true ? 'met' : c.met === 'partial' ? 'partial' : 'unmet'}`}>
-                <div className={`check-icon ${c.met === true ? 'met' : c.met === 'partial' ? 'partial' : 'unmet'}`}>
-                  {c.met === true ? '✓' : c.met === 'partial' ? '~' : '×'}
-                </div>
-                {c.label}
-              </div>
-            )) : Array(5).fill(null).map((_, i) => (
-              <div key={i} className="condition-item unmet">
-                <div className="check-icon unmet">·</div>
-                <span style={{ color: 'var(--text-muted)' }}>加载中...</span>
-              </div>
-            ))}
+          <div className="card-header">策略逻辑说明</div>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            <p>1. <b>EMA 趋势</b>: 20线与55线的交叉决定大方向。</p>
+            <p>2. <b>MACD 确认</b>: 柱状图(Hist)的正负表示动能是否反转。</p>
+            <p>3. <b>RSI 过滤</b>: 避免在超买/超卖区追单，增加回调入场胜率。</p>
+            <p style={{ marginTop: 8, color: 'var(--text-muted)' }}>* 必须所有条件同时满足才会触发交易信号。</p>
           </div>
         </div>
 
@@ -627,6 +705,7 @@ export default function HomePage() {
           ))}
         </div>
       </div>
+
 
       {/* ── 策略规则说明 ── */}
       <div className="card">
