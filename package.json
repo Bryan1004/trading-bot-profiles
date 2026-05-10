@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev & node scripts/heartbeat.js",
+    "dev": "concurrently \"next dev\" \"node scripts/heartbeat.js\"",
     "bot": "node scripts/heartbeat.js",
     "build": "next build",
-    "start": "next start & node scripts/heartbeat.js",
+    "start": "concurrently \"next start\" \"node scripts/heartbeat.js\"",
     "lint": "next lint"
   },
   "dependencies": {
@@ -20,6 +20,7 @@
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
+    "concurrently": "^9.2.1",
     "eslint": "^8",
     "eslint-config-next": "14.2.3",
     "typescript": "^5"
