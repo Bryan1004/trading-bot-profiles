@@ -23,6 +23,7 @@ interface ClosedPosition {
   qty: number;
   orderPrice: number;
   orderType: string;
+  closeReason?: string;
   closedPnl: number;
   avgEntryPrice: number;
   avgExitPrice: number;
@@ -238,6 +239,7 @@ export default function PositionsPage() {
                 <th>交易对</th>
                 <th>平仓前方向</th>
                 <th>数量</th>
+                <th>平仓原因</th>
                 <th>开仓均价</th>
                 <th>平仓均价</th>
                 <th>实现盈亏 (USDT)</th>
@@ -246,7 +248,7 @@ export default function PositionsPage() {
             <tbody>
               {closedPositions.length === 0 && !loading && !error ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
+                  <td colSpan={8} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
                     该时间段内暂无已平仓记录
                   </td>
                 </tr>
@@ -265,6 +267,18 @@ export default function PositionsPage() {
                         {isLong ? '多单' : '空单'}
                       </td>
                       <td>{p.qty}</td>
+                      <td>
+                        <span style={{
+                          padding: '3px 6px',
+                          borderRadius: 4,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          background: p.closeReason?.includes('盈') ? 'rgba(34,197,94,0.1)' : p.closeReason?.includes('亏') || p.closeReason?.includes('损') ? 'rgba(239,68,68,0.1)' : 'var(--bg-hover)',
+                          color: p.closeReason?.includes('盈') ? 'var(--accent-green)' : p.closeReason?.includes('亏') || p.closeReason?.includes('损') ? 'var(--accent-red)' : 'var(--text-muted)'
+                        }}>
+                          {p.closeReason || p.orderType}
+                        </span>
+                      </td>
                       <td className="td-primary">${p.avgEntryPrice.toLocaleString(undefined, { maximumFractionDigits: 4 })}</td>
                       <td className="td-primary">${p.avgExitPrice.toLocaleString(undefined, { maximumFractionDigits: 4 })}</td>
                       <td style={{ color: pnlColor, fontWeight: 'bold', fontSize: 13 }}>

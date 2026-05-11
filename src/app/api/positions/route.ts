@@ -135,19 +135,35 @@ export async function GET(req: Request) {
           seenOrders.add(p.orderId);
           return true;
         })
-        .map((p: any) => ({
-          orderId:       p.orderId,
-          symbol:        p.symbol,
-          side:          p.side,
-          qty:           parseFloat(p.qty),
-          orderPrice:    parseFloat(p.orderPrice),
-          orderType:     p.orderType,
-          closedPnl:     parseFloat(p.closedPnl),
-          avgEntryPrice: parseFloat(p.avgEntryPrice),
-          avgExitPrice:  parseFloat(p.avgExitPrice),
-          createdTime:   parseInt(p.createdTime),
-          updatedTime:   parseInt(p.updatedTime),
-        }))
+        .map((p: any) => {
+          const closedPnl = parseFloat(p.closedPnl);
+          let closeReason = p.orderType || 'Market';
+          
+          if (p.orderType === 'Limit' && closedPnl > 0) {
+            closeReason = '部分止盈';
+          } else if (p.orderType === 'Market') {
+            if (closedPnl < 0) {
+              closeReason = '止损 / 反手(亏)';
+            } else if (closedPnl > 0) {
+              closeReason = '移动止损 / 反手(盈)';
+            }
+          }
+
+          return {
+            orderId:       p.orderId,
+            symbol:        p.symbol,
+            side:          p.side,
+            qty:           parseFloat(p.qty),
+            orderPrice:    parseFloat(p.orderPrice),
+            orderType:     p.orderType,
+            closeReason,
+            closedPnl,
+            avgEntryPrice: parseFloat(p.avgEntryPrice),
+            avgExitPrice:  parseFloat(p.avgExitPrice),
+            createdTime:   parseInt(p.createdTime),
+            updatedTime:   parseInt(p.updatedTime),
+          };
+        })
         .sort((a: any, b: any) => b.updatedTime - a.updatedTime);
 
       return NextResponse.json({
