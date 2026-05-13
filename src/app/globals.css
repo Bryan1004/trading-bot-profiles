@@ -804,9 +804,113 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
   opacity: 0.5;
 }
 
-/* Responsive adjustments */
+/* Skeleton loading shimmer */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--bg-card) 25%, var(--bg-card-hover) 50%, var(--bg-card) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+  border-radius: 6px;
+  color: transparent !important;
+  user-select: none;
+  pointer-events: none;
+}
+
+.skeleton-text {
+  height: 14px;
+  margin-bottom: 8px;
+  width: 80%;
+}
+
+.skeleton-text.short { width: 40%; }
+.skeleton-text.long { width: 95%; }
+
+/* Visibility utilities */
+.vis-mobile { display: none !important; }
+.vis-desktop { display: block !important; }
+
+/* Medium breakpoint: tablets & small laptops */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .grid-4 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .grid-3 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  /* grid-2 stays at 2 columns — no change needed */
+}
+
+/* Touch device optimization: bigger touch targets, no sticky hover */
+@media (hover: none) and (pointer: coarse) {
+  .btn, .nav-item, .tab-btn, .collapse-toggle,
+  button:not(.no-touch-min), a:not(.no-touch-min),
+  [role="button"], .clickable {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  /* Kill sticky hover state on touch devices */
+  .btn:hover, .nav-item:hover, .tab-btn:hover,
+  .collapse-toggle:hover {
+    background: inherit;
+    color: inherit;
+    border-color: inherit;
+  }
+  .btn-primary:hover {
+    background: var(--accent-blue);
+  }
+  .btn-outline:hover {
+    background: transparent;
+    color: var(--text-secondary);
+    border-color: var(--border-light);
+  }
+  .btn-danger:hover {
+    background: var(--accent-red-dim);
+    border-color: rgba(239, 68, 68, 0.2);
+  }
+  .nav-item:hover {
+    background: none;
+    color: var(--text-secondary);
+  }
+  .nav-item.active:hover {
+    background: var(--accent-blue-dim);
+    color: var(--accent-blue);
+  }
+
+  /* Bigger form elements for touch */
+  .form-input, .form-select, textarea,
+  input[type="text"], input[type="number"], input[type="email"],
+  input[type="password"], input[type="date"], select {
+    font-size: 16px !important;
+    padding: 10px 12px;
+  }
+  .form-group {
+    margin-bottom: 18px;
+  }
+  .btn {
+    padding: 10px 16px;
+    font-size: 14px;
+  }
+}
+
 /* Responsive adjustments */
 @media (max-width: 768px) {
+  /* Prevent iOS Safari zoom on input focus (requires font-size >= 16px) */
+  input, select, textarea {
+    font-size: 16px !important;
+  }
+
+  /* Ensure 44px tap targets on mobile */
+  .nav-item, .tab-btn, .btn, .collapse-toggle,
+  button, a, [role="button"], .clickable {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
   .app-layout {
     flex-direction: column;
     height: auto;
@@ -815,13 +919,16 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     overflow-x: hidden;
   }
 
+  .vis-mobile { display: block !important; }
+  .vis-desktop { display: none !important; }
 
   .sidebar {
     position: fixed;
     bottom: 0;
     left: 0;
     width: 100% !important;
-    height: 64px;
+    height: calc(64px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     border-right: none;
     border-top: 1px solid var(--border);
     border-bottom: none;
@@ -885,10 +992,10 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
   }
 
   .main-content {
-    padding: 16px;
+    padding: 12px;
     height: auto;
     min-height: 100vh;
-    padding-bottom: 80px; /* Space for bottom bar */
+    padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px)); /* Bottom nav + safe area */
     overflow-y: visible;
   }
 
@@ -910,6 +1017,24 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
   .params-panel {
     position: static;
+  }
+
+  /* Stat cards: compact on mobile */
+  .stat-card {
+    padding: 10px 12px;
+  }
+  .stat-value {
+    font-size: 18px;
+  }
+
+  /* Table: tighter cells on mobile */
+  .data-table th {
+    padding: 6px 8px;
+    font-size: 10px;
+  }
+  .data-table td {
+    padding: 7px 8px;
+    font-size: 11px;
   }
 
   /* Specific UI adjustments for mobile */
@@ -947,8 +1072,18 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
     font-size: 13px;
   }
 
-
-
+  /* Toast: bottom center on mobile, wider */
+  .toast {
+    bottom: 76px; /* Above bottom nav */
+    right: 12px;
+    left: 12px;
+    width: auto;
+    max-width: none;
+    font-size: 14px;
+    padding: 14px 16px;
+    text-align: center;
+    justify-content: center;
+  }
 
   /* Responsive helper classes (to be applied in TSX) */
   .resp-flex {
@@ -981,6 +1116,321 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
   .sidebar-nav {
     scrollbar-width: none;
   }
+
+  /* ── Signal panel mobile compact ── */
+  .card .signal-main {
+    padding: 10px;
+    margin-bottom: 8px;
+  }
+
+  .card .signal-main .signal-icon {
+    font-size: 22px;
+  }
+
+  .card .signal-main .signal-direction {
+    font-size: 16px;
+  }
+
+  .card .signal-main .signal-reason {
+    font-size: 11px;
+  }
+
+  .card .signal-strength-bar {
+    margin-top: 10px !important;
+    padding-top: 10px !important;
+  }
+
+  .card .condition-list .condition-item {
+    font-size: 11px !important;
+    padding: 3px 0 !important;
+  }
+
+  .card .condition-list .check-icon {
+    width: 14px !important;
+    height: 14px !important;
+    font-size: 9px !important;
+  }
+
+  /* ── Market mini row on mobile ── */
+  .market-mini-row {
+    gap: 6px !important;
+    font-size: 10px !important;
+  }
+
+  /* ── System status bar on mobile ── */
+  .system-status-bar {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 6px !important;
+    padding: 8px 12px !important;
+    font-size: 11px !important;
+  }
+
+  /* ── Grid-2 compact spacing on mobile ── */
+  .card .grid-2 {
+    gap: 16px !important;
+  }
+
+  /* ── Date picker: stack vertically, full width on mobile ── */
+  .date-picker-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100% !important;
+    gap: 8px !important;
+  }
+
+  .date-picker-row > span:first-child {
+    font-size: 11px !important;
+  }
+
+  .date-input {
+    width: 100% !important;
+    padding: 10px 12px !important;
+    font-size: 16px !important;
+  }
+
+  .date-arrow {
+    display: none !important;
+  }
+
+  .date-picker-row .btn {
+    height: 40px !important;
+    font-size: 14px !important;
+    padding: 8px 16px !important;
+  }
+
+  /* ── Card layout for positions tables on mobile ── */
+  .table-to-card thead {
+    display: none;
+  }
+
+  .table-to-card tbody tr:not(.empty-tr) {
+    display: block;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    position: relative;
+  }
+
+  .table-to-card tbody tr:not(.empty-tr):last-child {
+    margin-bottom: 0;
+  }
+
+  .table-to-card tbody tr:not(.empty-tr) td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border);
+    border-left: none !important;
+    border-right: none !important;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+    color: var(--text-primary);
+    gap: 8px;
+  }
+
+  .table-to-card tbody tr:not(.empty-tr) td:last-child {
+    border-bottom: none;
+  }
+
+  .table-to-card tbody tr:not(.empty-tr) td::before {
+    content: attr(data-label);
+    font-family: 'Inter', sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  /* Styling for special TD classes in card mode */
+  .table-to-card tbody tr:not(.empty-tr) td.td-primary {
+    text-align: right;
+  }
+
+  /* ── Summary stats bar on mobile ── */
+  .summary-stats-bar {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 8px !important;
+    padding: 12px !important;
+    margin-bottom: 14px !important;
+  }
+
+  .summary-stat {
+    padding: 8px 10px !important;
+  }
+
+  .summary-stat-value {
+    font-size: 16px !important;
+  }
+
+  .summary-stat-label {
+    font-size: 10px !important;
+  }
+
+  .summary-stat-sub {
+    font-size: 10px !important;
+  }
+
+  /* ── Settings: collapsible section headers ── */
+  .settings-collapsible-section {
+    margin-bottom: 8px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-card);
+    overflow: hidden;
+  }
+
+  .settings-section-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 14px 16px;
+    background: var(--bg-card);
+    border: none;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    cursor: pointer;
+    font-family: inherit;
+    min-height: 44px;
+  }
+
+  .settings-section-toggle:active {
+    background: var(--bg-card-hover);
+  }
+
+  .settings-toggle-icon {
+    font-size: 20px;
+    font-weight: 300;
+    color: var(--text-muted);
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    background: var(--bg-secondary);
+  }
+
+  .settings-section-body {
+    border-top: 1px solid var(--border);
+    padding: 12px;
+  }
+
+  .settings-section-body .card {
+    border: none;
+    padding: 0;
+    background: transparent;
+  }
+
+  .settings-section-body .card-header {
+    display: none !important;
+  }
+
+  /* ── Settings: sticky save bar on mobile ── */
+  .settings-sticky-bar {
+    position: fixed;
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    left: 0;
+    right: 0;
+    padding: 10px 12px;
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    background: var(--bg-card);
+    border-top: 1px solid var(--border);
+    z-index: 100;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  /* ── Settings: exchange test result ── */
+  .settings-test-result {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .settings-test-result.ok {
+    background: var(--accent-green-dim);
+    color: var(--accent-green);
+    border: 1px solid rgba(34, 197, 94, 0.2);
+  }
+
+  .settings-test-result.error {
+    background: var(--accent-red-dim);
+    color: var(--accent-red);
+    border: 1px solid rgba(239, 68, 68, 0.2);
+  }
+
+  .settings-test-result.testing {
+    background: var(--accent-yellow-dim);
+    color: var(--accent-yellow);
+    border: 1px solid rgba(245, 158, 11, 0.2);
+  }
+
+  /* ── Settings: larger toggle buttons on mobile ── */
+  .settings-toggle-btn {
+    min-width: 56px !important;
+    min-height: 44px !important;
+    justify-content: center;
+  }
+}
+
+/* ── Summary stats bar ── */
+.summary-stats-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.summary-stat {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.summary-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.summary-stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', monospace;
+  letter-spacing: -0.3px;
+  color: var(--text-primary);
+}
+
+.summary-stat-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* ── Date input sizing ── */
+.date-input {
+  width: 140px !important;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
 }
 
 

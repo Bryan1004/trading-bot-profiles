@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/components/BacktestCharts';
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
@@ -412,6 +412,29 @@ export default function HomePage() {
                     : data?.signal === 'SHORT' ? '▼'
                     : '—';
 
+  // ── 24h 涨跌幅（基于 K 线数据推算） ───────────────────────────────────────────
+  const change24h = useMemo(() => {
+    if (!chartData?.candles || chartData.candles.length < 2) return null;
+    const now = Math.floor(Date.now() / 1000);
+    const target = now - 86400;
+    const candles = chartData.candles;
+    let idx = 0;
+    for (let i = 1; i < candles.length; i++) {
+      if (candles[i].time <= target) idx = i;
+      else break;
+    }
+    const oldClose = candles[idx].close;
+    const newClose = candles[candles.length - 1].close;
+    return ((newClose - oldClose) / oldClose) * 100;
+  }, [chartData?.candles]);
+
+  // ── 信号强度：已满足条件数 / 总条件数 ────────────────────────────────────────
+  const signalStrength = useMemo(() => {
+    if (!data?.conditions || data.conditions.length === 0) return 0;
+    const met = data.conditions.filter(c => c.met === true).length;
+    return Math.round((met / data.conditions.length) * 100);
+  }, [data?.conditions]);
+
   return (
     <>
       <div className="page-header">
@@ -468,7 +491,20 @@ export default function HomePage() {
         {toggleError && (
           <div style={{ marginTop: 8, padding: '8px 12px', background: 'var(--accent-red-dim)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 7, fontSize: 12, color: 'var(--accent-red)', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span>🔒</span>
-            <span><b>无法启动：</b>{toggleError}</span>
+            <div style={{ flex: 1 }}>
+              <div><b>无法启动：</b>{toggleError}</div>
+              <button
+                onClick={toggleBot}
+                style={{
+                  marginTop: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600,
+                  border: '1px solid rgba(239,68,68,0.3)', borderRadius: 5,
+                  background: 'rgba(239,68,68,0.08)', color: 'var(--accent-red)',
+                  cursor: 'pointer', transition: 'all 0.15s',
+                }}
+              >
+                🔄 重试
+              </button>
+            </div>
           </div>
         )}
         {closeAllMsg && (
@@ -482,6 +518,36 @@ export default function HomePage() {
             {closeAllMsg}
           </div>
         )}
+      </div>
+
+      {/* ── 系统状态条 ── */}
+      <div className="system-status-bar" style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '10px 14px', marginBottom: 14,
+        background: 'var(--bg-secondary)', borderRadius: 8,
+        border: '1px solid var(--border)',
+        fontSize: 12, flexWrap: 'wrap', gap: 8
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span>{globalCache.dashboardExchange ? '🟢' : '🔴'}</span>
+            <span style={{ fontWeight: 600 }}>{globalCache.dashboardExchange?.toUpperCase() || '未连接'}</span>
+          </span>
+          <span style={{ color: 'var(--text-muted)' }}>|</span>
+          <span style={{ color: 'var(--text-secondary)' }}>
+            更新 {data?.lastUpdated ?? '--'}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{
+            display: 'inline-block', width: 7, height: 7, borderRadius: '50%',
+            background: botActive ? 'var(--accent-green)' : 'var(--text-muted)',
+            boxShadow: botActive ? '0 0 6px var(--accent-green)' : 'none',
+          }} />
+          <span style={{ fontWeight: 500, color: botActive ? 'var(--accent-green)' : 'var(--text-muted)' }}>
+            {botActive ? '运行中' : '已停止'}
+          </span>
+        </div>
       </div>
 
       {/* ── 余额卡片 ── */}
@@ -578,7 +644,19 @@ export default function HomePage() {
               <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-primary)' }}>
                 {data ? `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '---'}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>BTC/USDT · {intervalTime.toUpperCase()}</div>
+              <div className="market-mini-row" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 2, fontSize: 11 }}>
+                {data?.rsi != null && (
+                  <span style={{ color: data.rsi > 65 ? 'var(--accent-red)' : data.rsi < 35 ? 'var(--accent-green)' : 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace' }}>
+                    RSI {data.rsi.toFixed(1)}
+                  </span>
+                )}
+                {change24h !== null && (
+                  <span style={{ color: change24h >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', fontFamily: 'JetBrains Mono, monospace' }}>
+                    {change24h >= 0 ? '+' : ''}{change24h.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>BTC/USDT · {intervalTime.toUpperCase()}</div>
             </div>
           </div>
 
@@ -620,6 +698,28 @@ export default function HomePage() {
               </div>
             </div>
           )}
+
+          {/* ── 信号强度条 ── */}
+          <div className="signal-strength-bar" style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                信号强度
+              </span>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', fontFamily: 'JetBrains Mono, monospace' }}>
+                {data?.conditions.filter(c => c.met === true).length ?? 0}/{data?.conditions.length ?? 0}
+              </span>
+            </div>
+            <div style={{
+              width: '100%', height: 6, borderRadius: 4,
+              background: 'var(--border)', overflow: 'hidden'
+            }}>
+              <div style={{
+                width: `${signalStrength}%`, height: '100%', borderRadius: 4,
+                background: signalStrength >= 50 ? 'var(--accent-green)' : signalStrength >= 25 ? 'var(--accent-yellow)' : 'var(--accent-red)',
+                transition: 'width 0.5s ease'
+              }} />
+            </div>
+          </div>
         </div>
       </div>
 
