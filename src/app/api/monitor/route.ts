@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { fetchKlines, type Exchange } from '@/lib/klines';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 
@@ -46,18 +47,15 @@ export async function GET(req: Request) {
     }
 
     const symbol = 'BTCUSDT';
-    const interval = settings.interval || '1h';
+    const interval = settings.interval || '4h';
+    const exchange: Exchange = settings.exchange || 'bybit';
 
-    // 1. 获取最新 K 线
-    const binanceRes = await fetch(
-      `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=200`,
-      { next: { revalidate: 0 } } // 禁用缓存
-    );
-    if (!binanceRes.ok) throw new Error('无法连接 Binance API');
-    const klines = await binanceRes.json();
+    // 1. 获取最新 K 线（根据用户设置的交易所）
+    const klines = await fetchKlines(exchange, symbol, interval, { limit: 200 });
+    if (klines.length < 60) throw new Error('K 线数据不足');
 
-    const ts: number[]     = klines.map((k: any[]) => Math.floor(k[0] / 1000));
-    const closes: number[] = klines.map((k: any[]) => parseFloat(k[4]));
+    const ts: number[]     = klines.map(k => Math.floor(k[0] / 1000));
+    const closes: number[] = klines.map(k => k[4]);
     const last = closes.length - 1;
 
     // 2. 计算指标

@@ -3,14 +3,67 @@ export const dynamic = 'force-dynamic';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { fetchHistoricalKlines, type Exchange } from '@/lib/klines';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
+const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
 
-function readSettings(): Record<string, string> {
+function readSettings(): Record<string, any> {
   try {
     if (!fs.existsSync(SETTINGS_PATH)) return {};
     return JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf-8'));
   } catch { return {}; }
+}
+
+// ── 入场指标快照读取 ──────────────────────────────────────────────────────────
+interface TradeSnapshot {
+  orderId?: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  price: number;
+  ema20: number;
+  ema55: number;
+  rsi: number;
+  macdDif: number;
+  macdDea: number;
+  deviation: number;
+  signal: string;
+  timestamp: number;
+  candleTs: number;
+  interval: string;
+}
+
+function readSnapshots(): TradeSnapshot[] {
+  try {
+    if (!fs.existsSync(SNAPSHOTS_PATH)) return [];
+    return JSON.parse(fs.readFileSync(SNAPSHOTS_PATH, 'utf-8'));
+  } catch { return []; }
+}
+
+/**
+ * 根据入场时间和交易对匹配快照
+ * 允许 ±30 秒的时间容差
+ */
+function findSnapshot(symbol: string, entryTs: number, side: 'Buy' | 'Sell'): TradeSnapshot | null {
+  const snapshots = readSnapshots();
+  const expectedSide = side === 'Buy' ? 'LONG' : 'SHORT';
+  const tolerance = 30_000; // 30 秒容差
+
+  // 按时间最接近的匹配
+  let best: TradeSnapshot | null = null;
+  let bestDiff = Infinity;
+
+  for (const snap of snapshots) {
+    if (snap.symbol !== symbol) continue;
+    if (snap.side !== expectedSide) continue;
+    const diff = Math.abs(snap.timestamp - entryTs);
+    if (diff < bestDiff && diff <= tolerance) {
+      bestDiff = diff;
+      best = snap;
+    }
+  }
+
+  return best;
 }
 
 function bybitSign(apiKey: string, apiSecret: string, params: Record<string, string>) {
@@ -56,21 +109,6 @@ function calcMACD(data: number[]) {
   const dif = calcEMA(data, 12).map((v, i) => v - calcEMA(data, 26)[i]);
   const dea = calcEMA(dif, 9);
   return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
-}
-
-// ── Fetch Binance K-lines around a timestamp ───────────────────────────────────
-async function getBinanceKlines(symbol: string, interval: string, endTs: number, limit = 200): Promise<number[][]> {
-  const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&endTime=${endTs}&limit=${limit}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  const raw: any[][] = await res.json();
-  return raw.map(k => [
-    parseInt(k[0]),          // openTime
-    parseFloat(k[1]),        // open
-    parseFloat(k[2]),        // high
-    parseFloat(k[3]),        // low
-    parseFloat(k[4]),        // close
-    parseFloat(k[5]),        // volume
-  ]);
 }
 
 // ── Grade a trade ──────────────────────────────────────────────────────────────
@@ -157,6 +195,7 @@ export async function GET(req: Request) {
   const reqUrl    = new URL(req.url);
   const symbol    = reqUrl.searchParams.get('symbol')    ?? 'BTCUSDT';
   const interval  = reqUrl.searchParams.get('interval')  ?? '4h';
+  const exchange: Exchange = (settings.exchange as Exchange) || 'bybit';
   const customStart = reqUrl.searchParams.get('startTime');
   const customEnd   = reqUrl.searchParams.get('endTime');
   const envParam    = reqUrl.searchParams.get('env')       ?? 'AUTO';
@@ -234,6 +273,10 @@ export async function GET(req: Request) {
   }
 
 
+  // ── 读取配置中的止损/止盈参数 ──────────────────────────────────────────────
+  const slPct = parseFloat(settings.slPct) || 2;
+  const tpPct = parseFloat(settings.tpPct) || 2;
+
   // ── 对每笔交易重建指标并评分 ────────────────────────────────────────────────
   const reports = await Promise.all(
     closedList
@@ -246,48 +289,80 @@ export async function GET(req: Request) {
         const avgExit     = parseFloat(trade.avgExitPrice);
         const closedPnl   = parseFloat(trade.closedPnl);
         const tradeSym    = trade.symbol || symbol;
-        const side        = trade.side as 'Buy' | 'Sell';
+        // ⚠️ Bybit closed-pnl 的 side 是"平仓订单方向"，需要反转才是"持仓方向"
+        // side="Sell" 表示平仓时卖出 → 原始持仓是做多(Buy)
+        // side="Buy"  表示平仓时买入 → 原始持仓是做空(Sell)
+        const closingSide = trade.side as 'Buy' | 'Sell';
+        const side: 'Buy' | 'Sell' = closingSide === 'Buy' ? 'Sell' : 'Buy';
 
-        // 从 Binance 拉取入场时刻的 K 线
+        // 优先使用入场时保存的指标快照
+        const snapshot = findSnapshot(tradeSym, entryTs, side);
+
         let entryAnalysis: ReturnType<typeof gradeEntry> | null = null;
         let exitConditions: string[] = [];
         let entryIndicators = { ema20: 0, ema55: 0, rsi: 0, macdDif: 0, macdDea: 0, macdHist: 0, price: 0 };
         let exitIndicators  = { ema20: 0, ema55: 0, rsi: 0, macdDif: 0, macdDea: 0, price: 0 };
+        let snapshotUsed = false;
 
         try {
-          // ── 入场时刻指标 ──────────────────────────────────────────────────────
-          const entryKlines = await getBinanceKlines(tradeSym, interval, entryTs, 120);
-          if (entryKlines.length >= 30) {
-            const closes = entryKlines.map(k => k[4]);
-            const ema20s = calcEMA(closes, 20);
-            const ema55s = calcEMA(closes, 55);
-            const rsiVs  = calcRSI(closes);
-            const { dif, dea, hist } = calcMACD(closes);
-            const last = closes.length - 1;
-
+          // ── 入场时刻指标（优先使用快照）──────────────────────────────────────
+          if (snapshot) {
+            // 使用下单时保存的真实指标快照
             entryIndicators = {
-              ema20:    ema20s[last],
-              ema55:    ema55s[last],
-              rsi:      rsiVs[last],
-              macdDif:  dif[last],
-              macdDea:  dea[last],
-              macdHist: hist[last],
-              price:    closes[last],
+              ema20:    snapshot.ema20,
+              ema55:    snapshot.ema55,
+              rsi:      snapshot.rsi,
+              macdDif:  snapshot.macdDif,
+              macdDea:  snapshot.macdDea,
+              macdHist: 0,
+              price:    snapshot.price,
             };
 
             entryAnalysis = gradeEntry({
-              ema20:   ema20s[last],
-              ema55:   ema55s[last],
-              rsi:     rsiVs[last],
-              macdDif: dif[last],
-              macdDea: dea[last],
-              price:   closes[last],
+              ema20:   snapshot.ema20,
+              ema55:   snapshot.ema55,
+              rsi:     snapshot.rsi,
+              macdDif: snapshot.macdDif,
+              macdDea: snapshot.macdDea,
+              price:   snapshot.price,
               side,
             });
+            snapshotUsed = true;
+          } else {
+            // 回退：从交易所重建指标（已修复 K 线对齐）
+            const entryKlines = await fetchHistoricalKlines(exchange, tradeSym, interval, entryTs, 120);
+            if (entryKlines.length >= 30) {
+              const closes = entryKlines.map(k => k[4]);
+              const ema20s = calcEMA(closes, 20);
+              const ema55s = calcEMA(closes, 55);
+              const rsiVs  = calcRSI(closes);
+              const { dif, dea, hist } = calcMACD(closes);
+              const last = closes.length - 1;
+
+              entryIndicators = {
+                ema20:    ema20s[last],
+                ema55:    ema55s[last],
+                rsi:      rsiVs[last],
+                macdDif:  dif[last],
+                macdDea:  dea[last],
+                macdHist: hist[last],
+                price:    closes[last],
+              };
+
+              entryAnalysis = gradeEntry({
+                ema20:   ema20s[last],
+                ema55:   ema55s[last],
+                rsi:     rsiVs[last],
+                macdDif: dif[last],
+                macdDea: dea[last],
+                price:   closes[last],
+                side,
+              });
+            }
           }
 
           // ── 离场时刻指标 ──────────────────────────────────────────────────────
-          const exitKlines = await getBinanceKlines(tradeSym, interval, exitTs, 120);
+          const exitKlines = await fetchHistoricalKlines(exchange, tradeSym, interval, exitTs, 120);
           if (exitKlines.length >= 30) {
             const closes = exitKlines.map(k => k[4]);
             const ema20s = calcEMA(closes, 20);
@@ -308,17 +383,17 @@ export async function GET(req: Request) {
 
             const isLong = side === 'Buy';
 
-            // 推断平仓原因
+            // 推断平仓原因（使用配置中的止损/止盈百分比）
             if (isLong) {
               if (dif[last] < dea[last] && dif[prev] >= dea[prev]) exitConditions.push('MACD 出现死叉');
               if (ema20s[last] < ema55s[last]) exitConditions.push('EMA 转为空头排列');
-              if (avgExit < avgEntry * 0.985) exitConditions.push('触发硬止损（SL）');
-              if (avgExit > avgEntry * 1.025) exitConditions.push('触发止盈（TP）');
+              if (avgExit < avgEntry * (1 - slPct / 100)) exitConditions.push('触发硬止损（SL）');
+              if (avgExit > avgEntry * (1 + tpPct / 100)) exitConditions.push('触发止盈（TP）');
             } else {
               if (dif[last] > dea[last] && dif[prev] <= dea[prev]) exitConditions.push('MACD 出现金叉');
               if (ema20s[last] > ema55s[last]) exitConditions.push('EMA 转为多头排列');
-              if (avgExit > avgEntry * 1.015) exitConditions.push('触发硬止损（SL）');
-              if (avgExit < avgEntry * 0.975) exitConditions.push('触发止盈（TP）');
+              if (avgExit > avgEntry * (1 + slPct / 100)) exitConditions.push('触发硬止损（SL）');
+              if (avgExit < avgEntry * (1 - tpPct / 100)) exitConditions.push('触发止盈（TP）');
             }
             if (exitConditions.length === 0) exitConditions.push('策略条件翻转 / 移动止损触发');
           }
@@ -349,6 +424,7 @@ export async function GET(req: Request) {
           entrySummary:     entryAnalysis?.summary ?? '指标数据不足，无法评分',
           entryConditions:  entryAnalysis?.conditions ?? [],
           entryIndicators,
+          snapshotUsed,     // 标记是否使用了真实快照
           // 离场分析
           exitConditions,
           exitIndicators,

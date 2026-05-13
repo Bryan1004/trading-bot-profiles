@@ -32,6 +32,7 @@ yarn-error.log*
 
 # config (contains API keys)
 /config/settings.json
+/config/trade-snapshots.json
 
 # vercel
 .vercel

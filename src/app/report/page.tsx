@@ -189,7 +189,7 @@ export default function ReportPage() {
         </div>
         {loading && (
           <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-muted)' }}>
-            ⏳ 正在从 Binance 重建每笔交易的入场/离场时刻指标，最多分析 50 笔，请稍候...
+            ⏳ 正在重建每笔交易的入场/离场时刻指标，最多分析 50 笔，请稍候...
           </div>
         )}
       </div>
@@ -428,7 +428,7 @@ export default function ReportPage() {
             <div className="empty-state-icon" style={{ fontSize: 40 }}>📋</div>
             <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-secondary)' }}>设置参数后点击「生成报告」</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', maxWidth: 400, textAlign: 'center', lineHeight: 1.7 }}>
-              系统将拉取指定时间段的历史平仓记录，并结合 Binance K 线数据重建每笔交易的入场/离场时刻指标，
+              系统将拉取指定时间段的历史平仓记录，并结合交易所 K 线数据重建每笔交易的入场/离场时刻指标，
               评估策略合规性、为每笔交易评分（A/B/C/D），并帮助你识别哪些是真正的好交易。
             </div>
           </div>

@@ -77,6 +77,35 @@ function computeMACD(data: number[]) {
   return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
 }
 
+// ── 多交易所 K 线获取（客户端） ──────────────────────────────────────────────
+const BYBIT_INTERVAL_MAP: Record<string, string> = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','12h':'720','1d':'D','1w':'W'};
+const OKX_INTERVAL_MAP: Record<string, string> = {'1m':'1m','3m':'3m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','2h':'2H','4h':'4H','6h':'6H','12h':'12H','1d':'1D','1w':'1W'};
+
+async function fetchExchangeKlines(exchange: string, symbol: string, interval: string, limit: number): Promise<number[][]> {
+  if (exchange === 'binance') {
+    const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`);
+    if (!res.ok) throw new Error('Binance API error');
+    const raw: any[][] = await res.json();
+    return raw.map(k => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]);
+  } else if (exchange === 'okx') {
+    const okxSymbol = symbol.replace('USDT', '-USDT-SWAP');
+    const okxInterval = OKX_INTERVAL_MAP[interval] || interval;
+    const res = await fetch(`https://www.okx.com/api/v5/market/candles?instId=${okxSymbol}&bar=${okxInterval}&limit=${limit}`);
+    if (!res.ok) throw new Error('OKX API error');
+    const json = await res.json();
+    if (json.code !== '0' || !json.data) throw new Error(`OKX: ${json.msg}`);
+    return (json.data as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]).reverse();
+  } else {
+    // Bybit (default)
+    const bybitInterval = BYBIT_INTERVAL_MAP[interval] || interval;
+    const res = await fetch(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=${bybitInterval}&limit=${limit}`);
+    if (!res.ok) throw new Error('Bybit Market API error');
+    const json = await res.json();
+    if (json.retCode !== 0 || !json.result?.list) throw new Error(`Bybit: ${json.retMsg}`);
+    return (json.result.list as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]).reverse();
+  }
+}
+
 // ── Eye icon components ────────────────────────────────────────────────────────
 function EyeOpen() {
   return (
@@ -192,29 +221,29 @@ export default function HomePage() {
     try {
       setError('');
       let currentInterval = intervalTime;
+      let currentExchange = globalCache.dashboardExchange || 'bybit';
       
       if (isInitial) {
         const settingsRes = await fetch('/api/settings');
         const settingsInfo = await settingsRes.json();
         currentInterval = settingsInfo.interval || '1h';
+        currentExchange = settingsInfo.exchange || 'bybit';
         const activeState = settingsInfo.botActive === true;
         setBotActive(activeState);
         setIntervalTime(currentInterval);
         globalCache.dashboardBotActive = activeState;
         globalCache.dashboardInterval = currentInterval;
+        globalCache.dashboardExchange = currentExchange;
       }
 
-      const res = await fetch(
-        `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${currentInterval}&limit=500`
-      );
-      if (!res.ok) throw new Error('Binance API error');
-      const klines = await res.json();
+      // 根据用户设置的交易所获取 K 线数据
+      const klines = await fetchExchangeKlines(currentExchange, symbol, currentInterval, 500);
 
-      const ts: number[]     = klines.map((k: unknown[]) => Math.floor((k[0] as number) / 1000));
-      const opens: number[]  = klines.map((k: unknown[]) => parseFloat(k[1] as string));
-      const highs: number[]  = klines.map((k: unknown[]) => parseFloat(k[2] as string));
-      const lows: number[]   = klines.map((k: unknown[]) => parseFloat(k[3] as string));
-      const closes: number[] = klines.map((k: unknown[]) => parseFloat(k[4] as string));
+      const ts: number[]     = klines.map((k: number[]) => Math.floor(k[0] / 1000));
+      const opens: number[]  = klines.map((k: number[]) => k[1]);
+      const highs: number[]  = klines.map((k: number[]) => k[2]);
+      const lows: number[]   = klines.map((k: number[]) => k[3]);
+      const closes: number[] = klines.map((k: number[]) => k[4]);
 
       const e20Arr = computeEMA(closes, 20);
       const e55Arr = computeEMA(closes, 55);

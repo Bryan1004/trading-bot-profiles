@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/components/BacktestCharts';
 
@@ -310,35 +310,65 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
   };
 }
 
+// ── 多交易所 K 线获取（客户端） ──────────────────────────────────────────────
+const BYBIT_INTERVAL_MAP: Record<string, string> = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','12h':'720','1d':'D','1w':'W'};
+const OKX_INTERVAL_MAP: Record<string, string> = {'1m':'1m','3m':'3m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','2h':'2H','4h':'4H','6h':'6H','12h':'12H','1d':'1D','1w':'1W'};
+
+async function fetchBacktestKlines(exchange: string, symbol: string, interval: string, limit: number, startTime?: string, endTime?: string): Promise<number[][]> {
+  if (exchange === 'binance') {
+    let url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&startTime=${ts}`; }
+    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&endTime=${ts}`; }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Binance API 请求失败');
+    const raw: any[][] = await res.json();
+    return raw.map(k => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]);
+  } else if (exchange === 'okx') {
+    const okxSymbol = symbol.replace('USDT', '-USDT-SWAP');
+    const okxInterval = OKX_INTERVAL_MAP[interval] || interval;
+    let url = `https://www.okx.com/api/v5/market/candles?instId=${okxSymbol}&bar=${okxInterval}&limit=${limit}`;
+    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&after=${ts}`; }
+    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&before=${ts}`; }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('OKX API 请求失败');
+    const json = await res.json();
+    if (json.code !== '0' || !json.data) throw new Error(`OKX: ${json.msg || '未知错误'}`);
+    return (json.data as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]).reverse();
+  } else {
+    // Bybit (default)
+    const bybitInterval = BYBIT_INTERVAL_MAP[interval] || interval;
+    let url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=${bybitInterval}&limit=${limit}`;
+    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&start=${ts}`; }
+    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&end=${ts}`; }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Bybit API 请求失败');
+    const json = await res.json();
+    if (json.retCode !== 0 || !json.result?.list) throw new Error(`Bybit: ${json.retMsg || '未知错误'}`);
+    return (json.result.list as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]).reverse();
+  }
+}
+
 // ── Page ───────────────────────────────────────────────────────────────────────
 export default function BacktestPage() {
   const [p, setP]           = useState<Params>(DEF);
   const [result, setResult] = useState<BacktestResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError]   = useState('');
+  const [exchange, setExchange] = useState('bybit');
+
+  // 初始化时读取用户设置的交易所
+  useEffect(() => {
+    fetch('/api/settings').then(r => r.json()).then(s => {
+      if (s.exchange) setExchange(s.exchange);
+    }).catch(() => {});
+  }, []);
 
   const set = (k: keyof Params, v: string | number) => setP(prev => ({ ...prev, [k]: v }));
 
   const run = async () => {
     setLoading(true); setError(''); setResult(null);
     try {
-      let url = `https://api.binance.com/api/v3/klines?symbol=${p.symbol}&interval=${p.interval}&limit=${p.limit}`;
-      if (p.startTime) {
-        const startTs = new Date(p.startTime).getTime();
-        if (!isNaN(startTs)) url += `&startTime=${startTs}`;
-      }
-      if (p.endTime) {
-        const endTs = new Date(p.endTime).getTime();
-        if (!isNaN(endTs)) url += `&endTime=${endTs}`;
-      }
-      const res = await fetch(url);
-      if (!res.ok) throw new Error('Binance API 请求失败');
-      const raw: unknown[][] = await res.json();
-      const klines = raw.map(k => [
-        k[0] as number,
-        parseFloat(k[1] as string), parseFloat(k[2] as string),
-        parseFloat(k[3] as string), parseFloat(k[4] as string),
-      ]);
+      const klines = await fetchBacktestKlines(exchange, p.symbol, p.interval, p.limit, p.startTime, p.endTime);
       setResult(runBacktest(klines, p));
     } catch (e: unknown) { setError(e instanceof Error ? e.message : '未知错误'); }
     finally { setLoading(false); }
@@ -356,7 +386,7 @@ export default function BacktestPage() {
       <div className="page-header header-actions">
         <div>
           <h2>回测</h2>
-          <p>策略：EMA20/55 多空排列 + MACD 金叉/死叉 · Binance 历史 K线</p>
+          <p>策略：EMA20/55 多空排列 + MACD 金叉/死叉 · {exchange === 'binance' ? 'Binance' : exchange === 'okx' ? 'OKX' : 'Bybit'} 历史 K线</p>
         </div>
       </div>
 
@@ -422,7 +452,7 @@ export default function BacktestPage() {
               <div className="empty-state">
                 <div className="empty-state-icon">📊</div>
                 <div>设置参数后点击运行回测</div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>数据来源：Binance 公开 API</div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>数据来源：{exchange === 'binance' ? 'Binance' : exchange === 'okx' ? 'OKX' : 'Bybit'} 公开 API</div>
               </div>
             </div>
           ) : (<>

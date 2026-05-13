@@ -2,8 +2,11 @@ import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { fetchKlines, fetchHistoricalKlines, type Exchange } from '@/lib/klines';
+import { generateTradeCardImage, type EntryCardData, type ExitCardData } from '@/lib/trade-card';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
+const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
 
 function readSettings(): Record<string, any> {
   try {
@@ -20,6 +23,72 @@ function writeSettings(data: Record<string, any>) {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(SETTINGS_PATH, JSON.stringify(data, null, 2));
   } catch {}
+}
+
+// ── 入场指标快照存储 ──────────────────────────────────────────────────────────
+interface TradeSnapshot {
+  orderId?: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  price: number;
+  ema20: number;
+  ema55: number;
+  rsi: number;
+  macdDif: number;
+  macdDea: number;
+  deviation: number;
+  signal: string;
+  timestamp: number;
+  candleTs: number;
+  interval: string;
+}
+
+function readSnapshots(): TradeSnapshot[] {
+  try {
+    if (!fs.existsSync(SNAPSHOTS_PATH)) return [];
+    return JSON.parse(fs.readFileSync(SNAPSHOTS_PATH, 'utf-8'));
+  } catch { return []; }
+}
+
+function saveSnapshot(snapshot: TradeSnapshot) {
+  try {
+    const dir = path.dirname(SNAPSHOTS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const snapshots = readSnapshots();
+    snapshots.push(snapshot);
+    // 只保留最近 200 条快照
+    const trimmed = snapshots.slice(-200);
+    fs.writeFileSync(SNAPSHOTS_PATH, JSON.stringify(trimmed, null, 2));
+  } catch (e) {
+    console.error('[Snapshot] Failed to save:', e);
+  }
+}
+
+// ── 指标计算函数（与 monitor 一致）──────────────────────────────────────────────
+function computeEMA(data: number[], period: number): number[] {
+  const k = 2 / (period + 1);
+  const out = [data[0]];
+  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
+  return out;
+}
+
+function computeRSI(data: number[], period = 14): number[] {
+  const out: number[] = Array(period).fill(50);
+  for (let i = period; i < data.length; i++) {
+    let g = 0, l = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const d = data[j] - data[j - 1];
+      d > 0 ? (g += d) : (l -= d);
+    }
+    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
+  }
+  return out;
+}
+
+function computeMACD(data: number[]) {
+  const dif = computeEMA(data, 12).map((v, i) => v - computeEMA(data, 26)[i]);
+  const dea = computeEMA(dif, 9);
+  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
 }
 
 function bybitSign(apiKey: string, apiSecret: string, params: Record<string, any> | string, isPost = false) {
@@ -63,6 +132,26 @@ async function sendTelegram(token: string, chatId: string, msg: string) {
     else console.log('[TG] Sent OK to chatId:', chatId);
   } catch (e) {
     console.error('[TG Network Error]', e);
+  }
+}
+
+async function sendTelegramPhoto(token: string, chatId: string, imageBuffer: Buffer, caption?: string) {
+  try {
+    const formData = new FormData();
+    formData.append('chat_id', chatId);
+    formData.append('photo', new Blob([new Uint8Array(imageBuffer)], { type: 'image/png' }), 'trade-card.png');
+    if (caption) formData.append('caption', caption);
+
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: 'POST',
+      body: formData,
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json();
+    if (!data.ok) console.error('[TG Photo Error]', data.description);
+    else console.log('[TG] Photo sent OK to chatId:', chatId);
+  } catch (e) {
+    console.error('[TG Photo Network Error]', e);
   }
 }
 
@@ -124,7 +213,68 @@ export async function POST(req: Request) {
           return NextResponse.json({ error: `Reversal Close Failed: ${closeRes.retMsg}` }, { status: 500 });
         }
 
-        if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `🔄 趋势反转！已平掉旧的 ${currentSide} 仓位，准备反手开 ${signal}。`);
+        // 发送离场分析图片到 TG
+        if (tgToken && tgChatId) {
+          try {
+            const snapInterval = intervalStr !== '未知' ? intervalStr : '4h';
+            const exchange: Exchange = settings.exchange || 'bybit';
+            const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 200 });
+            const avgEntryPrice = parseFloat(openPos.avgPrice || '0');
+            const closedPnl = parseFloat(openPos.unrealisedPnl || '0');
+            const posQty = parseFloat(openPos.size || '0');
+            const pnlPct = avgEntryPrice > 0 ? ((price - avgEntryPrice) / avgEntryPrice * 100 * (currentSide === 'LONG' ? 1 : -1)) : 0;
+
+            if (klines.length > 0) {
+              const closes = klines.map(k => k[4]);
+              const last = closes.length - 1;
+              const e20Arr = computeEMA(closes, 20);
+              const e55Arr = computeEMA(closes, 55);
+              const rsiArr = computeRSI(closes);
+              const { dif, dea } = computeMACD(closes);
+
+              // 尝试获取入场时的快照
+              const snapshots = readSnapshots();
+              const entrySnap = snapshots.find(s => s.symbol === symbol && s.side === currentSide);
+
+              const exitCard: ExitCardData = {
+                type: 'exit',
+                symbol,
+                interval: snapInterval,
+                side: currentSide as 'LONG' | 'SHORT',
+                entryPrice: avgEntryPrice,
+                exitPrice: price,
+                qty: posQty,
+                pnl: closedPnl,
+                pnlPct,
+                exitReason: '策略条件翻转（反手）',
+                environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+                entryEma20: entrySnap?.ema20 || 0,
+                entryEma55: entrySnap?.ema55 || 0,
+                entryRsi: entrySnap?.rsi || 0,
+                entryMacdDif: entrySnap?.macdDif || 0,
+                entryMacdDea: entrySnap?.macdDea || 0,
+                exitEma20: e20Arr[last],
+                exitEma55: e55Arr[last],
+                exitRsi: rsiArr[last],
+                exitMacdDif: dif[last],
+                exitMacdDea: dea[last],
+                grade: entrySnap ? (entrySnap.deviation <= 1.5 ? 'B' : 'C') : 'N/A',
+                score: 0,
+                verdict: closedPnl >= 0 ? '策略性盈利' : '策略性亏损',
+                verdictReason: '趋势反转触发反手平仓',
+              };
+
+              const imageBuffer = await generateTradeCardImage(exitCard);
+              const caption = `🔄 趋势反转！已平掉 ${currentSide === 'LONG' ? '做多' : '做空'} 仓位\n${closedPnl >= 0 ? '✅' : '❌'} ${closedPnl >= 0 ? '+' : ''}${closedPnl.toFixed(2)} USDT (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
+              await sendTelegramPhoto(tgToken, tgChatId, imageBuffer, caption);
+            } else {
+              await sendTelegram(tgToken, tgChatId, `🔄 趋势反转！已平掉旧的 ${currentSide} 仓位，准备反手开 ${signal}。`);
+            }
+          } catch (e) {
+            console.error('[TG Exit Card] Failed:', e);
+            await sendTelegram(tgToken, tgChatId, `🔄 趋势反转！已平掉旧的 ${currentSide} 仓位，准备反手开 ${signal}。`);
+          }
+        }
         // 平仓成功后，继续向下执行开新仓逻辑
       } else {
         // 顺势持仓：执行加仓判定
@@ -221,11 +371,104 @@ export async function POST(req: Request) {
     // 7. Persist execution lock & Notify
     writeSettings({ ...settings, lastExecCandle: candleTs || 0 });
 
+    // 8. 获取指标数据（用于快照保存 + TG 通知图片）
+    const snapInterval = intervalStr !== '未知' ? intervalStr : '4h';
+    const exchange: Exchange = settings.exchange || 'bybit';
+    let entryIndicators: { ema20: number; ema55: number; rsi: number; dif: number; dea: number; deviation: number } | null = null;
+    let entryConditions: { label: string; met: boolean; weight: number }[] = [];
+    let entryScore = 0;
+    let entryGrade = 'N/A';
+
+    try {
+      const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 200 });
+      if (klines.length > 0) {
+        const closes: number[] = klines.map(k => k[4]);
+        const last = closes.length - 1;
+        const e20Arr = computeEMA(closes, 20);
+        const e55Arr = computeEMA(closes, 55);
+        const rsiArr = computeRSI(closes);
+        const { dif, dea } = computeMACD(closes);
+        const deviationPct = (Math.abs(price - e20Arr[last]) / e20Arr[last]) * 100;
+
+        entryIndicators = { ema20: e20Arr[last], ema55: e55Arr[last], rsi: rsiArr[last], dif: dif[last], dea: dea[last], deviation: deviationPct };
+
+        // 保存快照
+        saveSnapshot({
+          orderId: orderRes.result?.orderId,
+          symbol,
+          side: signal,
+          price,
+          ema20: e20Arr[last],
+          ema55: e55Arr[last],
+          rsi: rsiArr[last],
+          macdDif: dif[last],
+          macdDea: dea[last],
+          deviation: deviationPct,
+          signal,
+          timestamp: Date.now(),
+          candleTs: candleTs || 0,
+          interval: snapInterval,
+        });
+
+        // 计算评分
+        entryConditions = [
+          { label: isLong ? `EMA20 (${e20Arr[last].toFixed(1)}) > EMA55 (${e55Arr[last].toFixed(1)})` : `EMA20 (${e20Arr[last].toFixed(1)}) < EMA55 (${e55Arr[last].toFixed(1)})`, met: isLong ? e20Arr[last] > e55Arr[last] : e20Arr[last] < e55Arr[last], weight: 30 },
+          { label: isLong ? `MACD DIF (${dif[last].toFixed(4)}) > DEA (${dea[last].toFixed(4)})` : `MACD DIF (${dif[last].toFixed(4)}) < DEA (${dea[last].toFixed(4)})`, met: isLong ? dif[last] > dea[last] : dif[last] < dea[last], weight: 30 },
+          { label: `Deviation ${deviationPct.toFixed(2)}% <= 1.5%`, met: deviationPct <= 1.5, weight: 20 },
+          { label: isLong ? `RSI ${rsiArr[last].toFixed(1)} < 65` : `RSI ${rsiArr[last].toFixed(1)} > 35`, met: isLong ? rsiArr[last] < 65 : rsiArr[last] > 35, weight: 20 },
+        ];
+        entryScore = entryConditions.reduce((s, c) => s + (c.met ? c.weight : 0), 0);
+        entryGrade = entryScore >= 90 ? 'A' : entryScore >= 70 ? 'B' : entryScore >= 50 ? 'C' : 'D';
+      }
+    } catch (e) {
+      console.error('[Snapshot] Failed to capture entry indicators:', e);
+    }
+
     const envLabel = validUrl.includes('demo') ? '[DEMO]' : '[LIVE]';
     const actionLabel = isPyramiding ? '自动金字塔顺势加仓' : '自动建仓';
-    const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 参考市价: $${price}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
-    if (tgToken && tgChatId) await sendTelegram(tgToken, tgChatId, msg);
-    else console.warn('[TG] Skipped: tgToken or tgChatId not configured. Token:', !!tgToken, 'ChatId:', !!tgChatId);
+
+    // 9. 发送 TG 通知（带入场分析图片）
+    if (tgToken && tgChatId) {
+      try {
+        if (entryIndicators) {
+          const cardData: EntryCardData = {
+            type: 'entry',
+            symbol,
+            interval: snapInterval,
+            side: signal as 'LONG' | 'SHORT',
+            price,
+            qty,
+            slPrice,
+            tpPrice,
+            isPyramiding,
+            totalEquity,
+            environment: envLabel,
+            ema20: entryIndicators.ema20,
+            ema55: entryIndicators.ema55,
+            rsi: entryIndicators.rsi,
+            macdDif: entryIndicators.dif,
+            macdDea: entryIndicators.dea,
+            deviation: entryIndicators.deviation,
+            grade: entryGrade,
+            score: entryScore,
+            conditions: entryConditions,
+          };
+
+          const imageBuffer = await generateTradeCardImage(cardData);
+          const caption = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n${isLong ? '🟢 做多' : '🔴 做空'} | $${price} | ${qty} ${symbol}${tpMsg}`;
+          await sendTelegramPhoto(tgToken, tgChatId, imageBuffer, caption);
+        } else {
+          const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 信号触发价: $${price}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
+          await sendTelegram(tgToken, tgChatId, msg);
+        }
+      } catch (e) {
+        console.error('[TG Card] Failed to generate image, falling back to text:', e);
+        const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 信号触发价: $${price}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
+        await sendTelegram(tgToken, tgChatId, msg);
+      }
+    } else {
+      console.warn('[TG] Skipped: tgToken or tgChatId not configured. Token:', !!tgToken, 'ChatId:', !!tgChatId);
+    }
 
     return NextResponse.json({ success: true, order: orderRes.result });
   } catch (err: any) {
