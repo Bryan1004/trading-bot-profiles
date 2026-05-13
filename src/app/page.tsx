@@ -5,6 +5,8 @@ import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/component
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
 
 import { globalCache } from '@/lib/cache';
+import { computeEMA, computeRSI, computeMACD, isMACDGoldenCross, isMACDDeathCross } from '@/lib/indicators';
+import { fetchKlines, type Exchange } from '@/lib/klines';
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  策略（与回测完全一致）：
@@ -50,60 +52,6 @@ interface ChartData {
   candles: CandlePoint[]; ema20: LinePoint[]; ema55: LinePoint[];
   rsi: LinePoint[]; macdHist: HistPoint[]; macdDif: LinePoint[]; macdDea: LinePoint[];
   markers: TradeMarker[];
-}
-
-// ── Indicator helpers ──────────────────────────────────────────────────────────
-function computeEMA(data: number[], period: number): number[] {
-  const k = 2 / (period + 1);
-  const out = [data[0]];
-  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
-  return out;
-}
-function computeRSI(data: number[], period = 14): number[] {
-  const out: number[] = Array(period).fill(50);
-  for (let i = period; i < data.length; i++) {
-    let g = 0, l = 0;
-    for (let j = i - period + 1; j <= i; j++) {
-      const d = data[j] - data[j - 1];
-      d > 0 ? (g += d) : (l -= d);
-    }
-    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
-  }
-  return out;
-}
-function computeMACD(data: number[]) {
-  const dif = computeEMA(data, 12).map((v, i) => v - computeEMA(data, 26)[i]);
-  const dea = computeEMA(dif, 9);
-  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
-}
-
-// ── 多交易所 K 线获取（客户端） ──────────────────────────────────────────────
-const BYBIT_INTERVAL_MAP: Record<string, string> = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','12h':'720','1d':'D','1w':'W'};
-const OKX_INTERVAL_MAP: Record<string, string> = {'1m':'1m','3m':'3m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','2h':'2H','4h':'4H','6h':'6H','12h':'12H','1d':'1D','1w':'1W'};
-
-async function fetchExchangeKlines(exchange: string, symbol: string, interval: string, limit: number): Promise<number[][]> {
-  if (exchange === 'binance') {
-    const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`);
-    if (!res.ok) throw new Error('Binance API error');
-    const raw: any[][] = await res.json();
-    return raw.map(k => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]);
-  } else if (exchange === 'okx') {
-    const okxSymbol = symbol.replace('USDT', '-USDT-SWAP');
-    const okxInterval = OKX_INTERVAL_MAP[interval] || interval;
-    const res = await fetch(`https://www.okx.com/api/v5/market/candles?instId=${okxSymbol}&bar=${okxInterval}&limit=${limit}`);
-    if (!res.ok) throw new Error('OKX API error');
-    const json = await res.json();
-    if (json.code !== '0' || !json.data) throw new Error(`OKX: ${json.msg}`);
-    return (json.data as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]).reverse();
-  } else {
-    // Bybit (default)
-    const bybitInterval = BYBIT_INTERVAL_MAP[interval] || interval;
-    const res = await fetch(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=${bybitInterval}&limit=${limit}`);
-    if (!res.ok) throw new Error('Bybit Market API error');
-    const json = await res.json();
-    if (json.retCode !== 0 || !json.result?.list) throw new Error(`Bybit: ${json.retMsg}`);
-    return (json.result.list as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]).reverse();
-  }
 }
 
 // ── Eye icon components ────────────────────────────────────────────────────────
@@ -237,7 +185,7 @@ export default function HomePage() {
       }
 
       // 根据用户设置的交易所获取 K 线数据
-      const klines = await fetchExchangeKlines(currentExchange, symbol, currentInterval, 500);
+      const klines = await fetchKlines(currentExchange as Exchange, symbol, currentInterval, { limit: 500 });
 
       const ts: number[]     = klines.map((k: number[]) => Math.floor(k[0] / 1000));
       const opens: number[]  = klines.map((k: number[]) => k[1]);

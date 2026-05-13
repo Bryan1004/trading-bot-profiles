@@ -5,66 +5,8 @@ import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/component
 
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
 
-// ── Indicator helpers ──────────────────────────────────────────────────────────
-function ema(data: number[], period: number): number[] {
-  const k = 2 / (period + 1);
-  const out = [data[0]];
-  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
-  return out;
-}
-function rsi(data: number[], p = 14): number[] {
-  const out: number[] = Array(p).fill(50);
-  for (let i = p; i < data.length; i++) {
-    let g = 0, l = 0;
-    for (let j = i - p + 1; j <= i; j++) { const d = data[j] - data[j - 1]; d > 0 ? (g += d) : (l -= d); }
-    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
-  }
-  return out;
-}
-function macd(data: number[]) {
-  const dif = ema(data, 12).map((v, i) => v - ema(data, 26)[i]);
-  const dea = ema(dif, 9);
-  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
-}
-
-// ✅ Correct Wilder ADX (recursive smoothing, NOT rolling sum)
-function computeADX(highs: number[], lows: number[], closes: number[], period = 14): number[] {
-  const n = closes.length;
-  const adx: number[] = Array(period + 1).fill(20); // seed with neutral value
-
-  let smoothATR = 0, smoothDMp = 0, smoothDMm = 0;
-  // Seed first period
-  for (let i = 1; i <= period; i++) {
-    const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i-1]), Math.abs(lows[i] - closes[i-1]));
-    const up = highs[i] - highs[i-1];
-    const dn = lows[i-1] - lows[i];
-    smoothATR += tr;
-    smoothDMp += (up > dn && up > 0) ? up : 0;
-    smoothDMm += (dn > up && dn > 0) ? dn : 0;
-  }
-
-  let smoothDX = 0;
-  for (let i = period + 1; i < n; i++) {
-    const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i-1]), Math.abs(lows[i] - closes[i-1]));
-    const up = highs[i] - highs[i-1];
-    const dn = lows[i-1] - lows[i];
-    // Wilder smoothing: ATR(n) = ATR(n-1) - ATR(n-1)/period + TR
-    smoothATR = smoothATR - smoothATR / period + tr;
-    smoothDMp = smoothDMp - smoothDMp / period + ((up > dn && up > 0) ? up : 0);
-    smoothDMm = smoothDMm - smoothDMm / period + ((dn > up && dn > 0) ? dn : 0);
-    if (smoothATR === 0) { adx.push(adx[adx.length - 1]); continue; }
-    const diP = (smoothDMp / smoothATR) * 100;
-    const diM = (smoothDMm / smoothATR) * 100;
-    const diSum = diP + diM;
-    const dx = diSum === 0 ? 0 : Math.abs(diP - diM) / diSum * 100;
-    // Wilder smooth the DX into ADX
-    smoothDX = adx.length <= period + 1
-      ? dx
-      : adx[adx.length - 1] * (period - 1) / period + dx / period;
-    adx.push(smoothDX);
-  }
-  return adx;
-}
+import { computeEMA as ema, computeRSI as rsi, computeMACD as macd, computeADX } from '@/lib/indicators';
+import { fetchKlines, type Exchange, type KlineRow } from '@/lib/klines';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface TradeLog {
@@ -310,44 +252,6 @@ function runBacktest(raw: number[][], p: Params): BacktestResult {
   };
 }
 
-// ── 多交易所 K 线获取（客户端） ──────────────────────────────────────────────
-const BYBIT_INTERVAL_MAP: Record<string, string> = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','12h':'720','1d':'D','1w':'W'};
-const OKX_INTERVAL_MAP: Record<string, string> = {'1m':'1m','3m':'3m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','2h':'2H','4h':'4H','6h':'6H','12h':'12H','1d':'1D','1w':'1W'};
-
-async function fetchBacktestKlines(exchange: string, symbol: string, interval: string, limit: number, startTime?: string, endTime?: string): Promise<number[][]> {
-  if (exchange === 'binance') {
-    let url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
-    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&startTime=${ts}`; }
-    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&endTime=${ts}`; }
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Binance API 请求失败');
-    const raw: any[][] = await res.json();
-    return raw.map(k => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]);
-  } else if (exchange === 'okx') {
-    const okxSymbol = symbol.replace('USDT', '-USDT-SWAP');
-    const okxInterval = OKX_INTERVAL_MAP[interval] || interval;
-    let url = `https://www.okx.com/api/v5/market/candles?instId=${okxSymbol}&bar=${okxInterval}&limit=${limit}`;
-    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&after=${ts}`; }
-    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&before=${ts}`; }
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('OKX API 请求失败');
-    const json = await res.json();
-    if (json.code !== '0' || !json.data) throw new Error(`OKX: ${json.msg || '未知错误'}`);
-    return (json.data as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]).reverse();
-  } else {
-    // Bybit (default)
-    const bybitInterval = BYBIT_INTERVAL_MAP[interval] || interval;
-    let url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=${bybitInterval}&limit=${limit}`;
-    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&start=${ts}`; }
-    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&end=${ts}`; }
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Bybit API 请求失败');
-    const json = await res.json();
-    if (json.retCode !== 0 || !json.result?.list) throw new Error(`Bybit: ${json.retMsg || '未知错误'}`);
-    return (json.result.list as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]).reverse();
-  }
-}
-
 // ── Page ───────────────────────────────────────────────────────────────────────
 export default function BacktestPage() {
   const [p, setP]           = useState<Params>(DEF);
@@ -368,7 +272,10 @@ export default function BacktestPage() {
   const run = async () => {
     setLoading(true); setError(''); setResult(null);
     try {
-      const klines = await fetchBacktestKlines(exchange, p.symbol, p.interval, p.limit, p.startTime, p.endTime);
+      const opts: { limit: number; start?: number; end?: number } = { limit: p.limit };
+      if (p.startTime) { const ts = new Date(p.startTime).getTime(); if (!isNaN(ts)) opts.start = ts; }
+      if (p.endTime) { const ts = new Date(p.endTime).getTime(); if (!isNaN(ts)) opts.end = ts; }
+      const klines = await fetchKlines(exchange as Exchange, p.symbol, p.interval, opts);
       setResult(runBacktest(klines, p));
     } catch (e: unknown) { setError(e instanceof Error ? e.message : '未知错误'); }
     finally { setLoading(false); }
