@@ -13,6 +13,8 @@ function readSettings(): Record<string, any> {
   } catch { return {}; }
 }
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(req: Request) {
   try {
     const settings = readSettings();
@@ -69,11 +71,10 @@ export async function GET(req: Request) {
         return NextResponse.json({ status: 'idle', message: '当前 K 线已执行过，跳过' });
       }
 
-      // 这里的绝对路径确保内部调用成功
-      const protocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
-      const host = req.headers.get('host') || 'localhost:3000';
-      
-      const execRes = await fetch(`${protocol}://${host}/api/execute`, {
+      // 内部回环调用统一走本地 HTTP，避免生产环境被错误切到 https://localhost 导致下单调用失败
+      const internalBase = process.env.INTERNAL_API_BASE || 'http://127.0.0.1:3000';
+
+      const execRes = await fetch(`${internalBase}/api/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

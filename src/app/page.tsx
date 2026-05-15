@@ -730,7 +730,17 @@ export default function HomePage() {
             {['15m', '30m', '1h', '4h', '1d'].map(tf => (
               <button 
                 key={tf}
-                onClick={() => setIntervalTime(tf)}
+                onClick={async () => {
+                  setIntervalTime(tf);
+                  globalCache.dashboardInterval = tf;
+                  try {
+                    await fetch('/api/settings', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ interval: tf })
+                    });
+                  } catch {}
+                }}
                 style={{
                   padding: '4px 10px',
                   borderRadius: 4,
