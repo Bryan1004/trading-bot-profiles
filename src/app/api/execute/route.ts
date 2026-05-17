@@ -301,9 +301,9 @@ export async function POST(req: Request) {
     const riskAmount = totalEquity * (riskPct / 100);
     const isLong = signal === 'LONG';
     
-    // 如果是加仓，依然基于新价格和比例计算追加份量与新止损线
-    // Bybit V5 会自动将此止损合并应用到您的整个多头/空头仓位上！
-    const slPrice = isLong ? price * (1 - slPct / 100) : price * (1 + slPct / 100);
+    // 首次建仓：基于当前价格计算止损
+    // 加仓：先用当前价格计算数量，下单后再按均价重新设置止损
+    let slPrice = isLong ? price * (1 - slPct / 100) : price * (1 + slPct / 100);
     const slDist = Math.abs(price - slPrice);
     let qty = riskAmount / slDist;
     
@@ -312,20 +312,53 @@ export async function POST(req: Request) {
     if (qty <= 0.001) qty = 0.001; // Fallback to minimum
     
     // 5. Place Order
-    const orderRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+    // 加仓时不在下单时附带止损（后续按均价重新计算），首次建仓直接带止损
+    const orderParams: any = {
       category: 'linear',
       symbol,
       side: isLong ? 'Buy' : 'Sell',
       orderType: 'Market',
       qty: qty.toString(),
-      stopLoss: slPrice.toFixed(2), // 提交新止损
       timeInForce: 'IOC',
       orderLinkId: `TB_NEW_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
-    });
+    };
+    if (!isPyramiding) {
+      orderParams.stopLoss = slPrice.toFixed(2); // 首次建仓：直接带止损
+    }
+
+    const orderRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', orderParams);
 
     if (orderRes.retCode !== 0) {
       if (tgToken && tgChatId) await sendTelegram(tgToken, tgChatId, `❌ TradingBot 自动${isPyramiding ? '加仓' : '建仓'}失败: \n${orderRes.retMsg}`);
       return NextResponse.json({ error: orderRes.retMsg }, { status: 400 });
+    }
+
+    // 5.1 加仓后：重新获取仓位均价，按均价设置整体止损
+    if (isPyramiding) {
+      try {
+        const newPosRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear', symbol });
+        const newPos = (newPosRes.result?.list || []).find((p: any) => parseFloat(p.size) > 0);
+        if (newPos) {
+          const newAvgPrice = parseFloat(newPos.avgPrice || '0');
+          // 基于合并后的均价重新计算止损位
+          slPrice = isLong ? newAvgPrice * (1 - slPct / 100) : newAvgPrice * (1 + slPct / 100);
+          
+          // 通过 trading-stop API 设置整体仓位止损
+          const slRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
+            category: 'linear',
+            symbol,
+            stopLoss: slPrice.toFixed(2),
+            positionIdx: 0
+          });
+          if (slRes.retCode === 0) {
+            console.log(`[Pyramid SL] 加仓后按均价 $${newAvgPrice.toFixed(2)} 重设止损 → $${slPrice.toFixed(2)}`);
+          } else {
+            console.error(`[Pyramid SL] 设置止损失败: ${slRes.retMsg}`);
+          }
+        }
+      } catch (e) {
+        console.error('[Pyramid SL] 重设止损异常:', e);
+      }
     }
 
     // 6. Setup Partial TP & Trailing Stop
