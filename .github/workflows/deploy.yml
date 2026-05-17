@@ -3,8 +3,7 @@ name: Full Deployment
 on:
   push:
     branches:
-      - main    # Docker 部署 (兼容原有)
-      - hermes  # systemd + npm 部署
+      - main  # 仅在推送到 main 分支时触发
 
 jobs:
   deploy:
@@ -14,6 +13,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Deploy to Server via SSH
+
+      
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_HOST }}
@@ -23,22 +24,18 @@ jobs:
           script: |
             # 进入项目目录
             cd ${{ secrets.SERVER_PROJECT_PATH }}
-
+            
             # 拉取最新代码
-            git fetch --all
-            git reset --hard origin/$(git rev-parse --abbrev-ref HEAD)
-
-            # 判断部署方式
-            if [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]; then
-              # ── Docker 部署 (main 分支) ──
-              docker compose build
-              docker compose down
-              docker compose up -d
-              docker image prune -f
-            else
-              # ── systemd + npm 部署 (hermes 等分支) ──
-              npm ci --frozen-lockfile || npm install --legacy-peer-deps
-              npm run build
-              sudo systemctl restart trading-bot
-              sudo systemctl reload nginx || true
-            fi
+            git pull origin main
+            
+            # 1. 预构建新镜像 (此时旧容器仍在运行，不影响业务)
+            docker compose build
+            
+            # 2. 停止旧服务
+            docker compose down
+            
+            # 3. 立即启动新服务
+            docker compose up -d
+            
+            # 清理无用的镜像缓存
+            docker image prune -f

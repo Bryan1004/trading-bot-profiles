@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { fetchKlines, type Exchange } from '@/lib/klines';
-import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 
@@ -13,7 +12,32 @@ function readSettings(): Record<string, any> {
   } catch { return {}; }
 }
 
-export const dynamic = 'force-dynamic';
+// ── 核心计算函数 (从前端搬迁至此) ──────────────────────────────────────────
+function computeEMA(data: number[], period: number): number[] {
+  const k = 2 / (period + 1);
+  const out = [data[0]];
+  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
+  return out;
+}
+
+function computeRSI(data: number[], period = 14): number[] {
+  const out: number[] = Array(period).fill(50);
+  for (let i = period; i < data.length; i++) {
+    let g = 0, l = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const d = data[j] - data[j - 1];
+      d > 0 ? (g += d) : (l -= d);
+    }
+    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
+  }
+  return out;
+}
+
+function computeMACD(data: number[]) {
+  const dif = computeEMA(data, 12).map((v, i) => v - computeEMA(data, 26)[i]);
+  const dea = computeEMA(dif, 9);
+  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
+}
 
 export async function GET(req: Request) {
   try {
@@ -71,10 +95,11 @@ export async function GET(req: Request) {
         return NextResponse.json({ status: 'idle', message: '当前 K 线已执行过，跳过' });
       }
 
-      // 内部回环调用统一走本地 HTTP，避免生产环境被错误切到 https://localhost 导致下单调用失败
-      const internalBase = process.env.INTERNAL_API_BASE || 'http://127.0.0.1:3000';
-
-      const execRes = await fetch(`${internalBase}/api/execute`, {
+      // 这里的绝对路径确保内部调用成功
+      const protocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
+      const host = req.headers.get('host') || 'localhost:3000';
+      
+      const execRes = await fetch(`${protocol}://${host}/api/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
