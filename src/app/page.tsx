@@ -1,10 +1,12 @@
 'use client';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/components/BacktestCharts';
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
 
 import { globalCache } from '@/lib/cache';
+import { computeEMA, computeRSI, computeMACD, isMACDGoldenCross, isMACDDeathCross } from '@/lib/indicators';
+import { fetchKlines, type Exchange } from '@/lib/klines';
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  策略（与回测完全一致）：
@@ -50,60 +52,6 @@ interface ChartData {
   candles: CandlePoint[]; ema20: LinePoint[]; ema55: LinePoint[];
   rsi: LinePoint[]; macdHist: HistPoint[]; macdDif: LinePoint[]; macdDea: LinePoint[];
   markers: TradeMarker[];
-}
-
-// ── Indicator helpers ──────────────────────────────────────────────────────────
-function computeEMA(data: number[], period: number): number[] {
-  const k = 2 / (period + 1);
-  const out = [data[0]];
-  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
-  return out;
-}
-function computeRSI(data: number[], period = 14): number[] {
-  const out: number[] = Array(period).fill(50);
-  for (let i = period; i < data.length; i++) {
-    let g = 0, l = 0;
-    for (let j = i - period + 1; j <= i; j++) {
-      const d = data[j] - data[j - 1];
-      d > 0 ? (g += d) : (l -= d);
-    }
-    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
-  }
-  return out;
-}
-function computeMACD(data: number[]) {
-  const dif = computeEMA(data, 12).map((v, i) => v - computeEMA(data, 26)[i]);
-  const dea = computeEMA(dif, 9);
-  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
-}
-
-// ── 多交易所 K 线获取（客户端） ──────────────────────────────────────────────
-const BYBIT_INTERVAL_MAP: Record<string, string> = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','12h':'720','1d':'D','1w':'W'};
-const OKX_INTERVAL_MAP: Record<string, string> = {'1m':'1m','3m':'3m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','2h':'2H','4h':'4H','6h':'6H','12h':'12H','1d':'1D','1w':'1W'};
-
-async function fetchExchangeKlines(exchange: string, symbol: string, interval: string, limit: number): Promise<number[][]> {
-  if (exchange === 'binance') {
-    const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`);
-    if (!res.ok) throw new Error('Binance API error');
-    const raw: any[][] = await res.json();
-    return raw.map(k => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]);
-  } else if (exchange === 'okx') {
-    const okxSymbol = symbol.replace('USDT', '-USDT-SWAP');
-    const okxInterval = OKX_INTERVAL_MAP[interval] || interval;
-    const res = await fetch(`https://www.okx.com/api/v5/market/candles?instId=${okxSymbol}&bar=${okxInterval}&limit=${limit}`);
-    if (!res.ok) throw new Error('OKX API error');
-    const json = await res.json();
-    if (json.code !== '0' || !json.data) throw new Error(`OKX: ${json.msg}`);
-    return (json.data as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]).reverse();
-  } else {
-    // Bybit (default)
-    const bybitInterval = BYBIT_INTERVAL_MAP[interval] || interval;
-    const res = await fetch(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=${bybitInterval}&limit=${limit}`);
-    if (!res.ok) throw new Error('Bybit Market API error');
-    const json = await res.json();
-    if (json.retCode !== 0 || !json.result?.list) throw new Error(`Bybit: ${json.retMsg}`);
-    return (json.result.list as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4]), parseFloat(k[5])]).reverse();
-  }
 }
 
 // ── Eye icon components ────────────────────────────────────────────────────────
@@ -237,7 +185,7 @@ export default function HomePage() {
       }
 
       // 根据用户设置的交易所获取 K 线数据
-      const klines = await fetchExchangeKlines(currentExchange, symbol, currentInterval, 500);
+      const klines = await fetchKlines(currentExchange as Exchange, symbol, currentInterval, { limit: 500 });
 
       const ts: number[]     = klines.map((k: number[]) => Math.floor(k[0] / 1000));
       const opens: number[]  = klines.map((k: number[]) => k[1]);
@@ -464,6 +412,29 @@ export default function HomePage() {
                     : data?.signal === 'SHORT' ? '▼'
                     : '—';
 
+  // ── 24h 涨跌幅（基于 K 线数据推算） ───────────────────────────────────────────
+  const change24h = useMemo(() => {
+    if (!chartData?.candles || chartData.candles.length < 2) return null;
+    const now = Math.floor(Date.now() / 1000);
+    const target = now - 86400;
+    const candles = chartData.candles;
+    let idx = 0;
+    for (let i = 1; i < candles.length; i++) {
+      if (candles[i].time <= target) idx = i;
+      else break;
+    }
+    const oldClose = candles[idx].close;
+    const newClose = candles[candles.length - 1].close;
+    return ((newClose - oldClose) / oldClose) * 100;
+  }, [chartData?.candles]);
+
+  // ── 信号强度：已满足条件数 / 总条件数 ────────────────────────────────────────
+  const signalStrength = useMemo(() => {
+    if (!data?.conditions || data.conditions.length === 0) return 0;
+    const met = data.conditions.filter(c => c.met === true).length;
+    return Math.round((met / data.conditions.length) * 100);
+  }, [data?.conditions]);
+
   return (
     <>
       <div className="page-header">
@@ -520,7 +491,20 @@ export default function HomePage() {
         {toggleError && (
           <div style={{ marginTop: 8, padding: '8px 12px', background: 'var(--accent-red-dim)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 7, fontSize: 12, color: 'var(--accent-red)', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span>🔒</span>
-            <span><b>无法启动：</b>{toggleError}</span>
+            <div style={{ flex: 1 }}>
+              <div><b>无法启动：</b>{toggleError}</div>
+              <button
+                onClick={toggleBot}
+                style={{
+                  marginTop: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600,
+                  border: '1px solid rgba(239,68,68,0.3)', borderRadius: 5,
+                  background: 'rgba(239,68,68,0.08)', color: 'var(--accent-red)',
+                  cursor: 'pointer', transition: 'all 0.15s',
+                }}
+              >
+                🔄 重试
+              </button>
+            </div>
           </div>
         )}
         {closeAllMsg && (
@@ -534,6 +518,36 @@ export default function HomePage() {
             {closeAllMsg}
           </div>
         )}
+      </div>
+
+      {/* ── 系统状态条 ── */}
+      <div className="system-status-bar" style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '10px 14px', marginBottom: 14,
+        background: 'var(--bg-secondary)', borderRadius: 8,
+        border: '1px solid var(--border)',
+        fontSize: 12, flexWrap: 'wrap', gap: 8
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span>{globalCache.dashboardExchange ? '🟢' : '🔴'}</span>
+            <span style={{ fontWeight: 600 }}>{globalCache.dashboardExchange?.toUpperCase() || '未连接'}</span>
+          </span>
+          <span style={{ color: 'var(--text-muted)' }}>|</span>
+          <span style={{ color: 'var(--text-secondary)' }}>
+            更新 {data?.lastUpdated ?? '--'}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{
+            display: 'inline-block', width: 7, height: 7, borderRadius: '50%',
+            background: botActive ? 'var(--accent-green)' : 'var(--text-muted)',
+            boxShadow: botActive ? '0 0 6px var(--accent-green)' : 'none',
+          }} />
+          <span style={{ fontWeight: 500, color: botActive ? 'var(--accent-green)' : 'var(--text-muted)' }}>
+            {botActive ? '运行中' : '已停止'}
+          </span>
+        </div>
       </div>
 
       {/* ── 余额卡片 ── */}
@@ -630,7 +644,19 @@ export default function HomePage() {
               <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-primary)' }}>
                 {data ? `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '---'}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>BTC/USDT · {intervalTime.toUpperCase()}</div>
+              <div className="market-mini-row" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 2, fontSize: 11 }}>
+                {data?.rsi != null && (
+                  <span style={{ color: data.rsi > 65 ? 'var(--accent-red)' : data.rsi < 35 ? 'var(--accent-green)' : 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace' }}>
+                    RSI {data.rsi.toFixed(1)}
+                  </span>
+                )}
+                {change24h !== null && (
+                  <span style={{ color: change24h >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', fontFamily: 'JetBrains Mono, monospace' }}>
+                    {change24h >= 0 ? '+' : ''}{change24h.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>BTC/USDT · {intervalTime.toUpperCase()}</div>
             </div>
           </div>
 
@@ -672,6 +698,28 @@ export default function HomePage() {
               </div>
             </div>
           )}
+
+          {/* ── 信号强度条 ── */}
+          <div className="signal-strength-bar" style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                信号强度
+              </span>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', fontFamily: 'JetBrains Mono, monospace' }}>
+                {data?.conditions.filter(c => c.met === true).length ?? 0}/{data?.conditions.length ?? 0}
+              </span>
+            </div>
+            <div style={{
+              width: '100%', height: 6, borderRadius: 4,
+              background: 'var(--border)', overflow: 'hidden'
+            }}>
+              <div style={{
+                width: `${signalStrength}%`, height: '100%', borderRadius: 4,
+                background: signalStrength >= 50 ? 'var(--accent-green)' : signalStrength >= 25 ? 'var(--accent-yellow)' : 'var(--accent-red)',
+                transition: 'width 0.5s ease'
+              }} />
+            </div>
+          </div>
         </div>
       </div>
 
@@ -682,7 +730,17 @@ export default function HomePage() {
             {['15m', '30m', '1h', '4h', '1d'].map(tf => (
               <button 
                 key={tf}
-                onClick={() => setIntervalTime(tf)}
+                onClick={async () => {
+                  setIntervalTime(tf);
+                  globalCache.dashboardInterval = tf;
+                  try {
+                    await fetch('/api/settings', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ interval: tf })
+                    });
+                  } catch {}
+                }}
                 style={{
                   padding: '4px 10px',
                   borderRadius: 4,
