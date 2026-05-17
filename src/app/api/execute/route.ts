@@ -4,7 +4,6 @@ import path from 'path';
 import crypto from 'crypto';
 import { fetchKlines, fetchHistoricalKlines, type Exchange } from '@/lib/klines';
 import { generateTradeCardImage, type EntryCardData, type ExitCardData } from '@/lib/trade-card';
-import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
@@ -63,6 +62,33 @@ function saveSnapshot(snapshot: TradeSnapshot) {
   } catch (e) {
     console.error('[Snapshot] Failed to save:', e);
   }
+}
+
+// ── 指标计算函数（与 monitor 一致）──────────────────────────────────────────────
+function computeEMA(data: number[], period: number): number[] {
+  const k = 2 / (period + 1);
+  const out = [data[0]];
+  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
+  return out;
+}
+
+function computeRSI(data: number[], period = 14): number[] {
+  const out: number[] = Array(period).fill(50);
+  for (let i = period; i < data.length; i++) {
+    let g = 0, l = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const d = data[j] - data[j - 1];
+      d > 0 ? (g += d) : (l -= d);
+    }
+    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
+  }
+  return out;
+}
+
+function computeMACD(data: number[]) {
+  const dif = computeEMA(data, 12).map((v, i) => v - computeEMA(data, 26)[i]);
+  const dea = computeEMA(dif, 9);
+  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
 }
 
 function bybitSign(apiKey: string, apiSecret: string, params: Record<string, any> | string, isPost = false) {
