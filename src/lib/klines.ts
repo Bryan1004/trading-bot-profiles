@@ -57,7 +57,7 @@ async function fetchBybitKlines(symbol: string, interval: string, opts: KlineOpt
   if (opts.end) url += `&end=${opts.end}`;
   if (opts.start) url += `&start=${opts.start}`;
 
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   const json = await res.json();
   if (json.retCode !== 0 || !json.result?.list) {
     throw new Error(`Bybit kline error: ${json.retMsg || 'unknown'}`);
@@ -77,7 +77,7 @@ async function fetchBinanceKlines(symbol: string, interval: string, opts: KlineO
   if (opts.end) url += `&endTime=${opts.end}`;
   if (opts.start) url += `&startTime=${opts.start}`;
 
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error('Binance kline API error');
   const raw: any[][] = await res.json();
 
@@ -96,7 +96,7 @@ async function fetchOkxKlines(symbol: string, interval: string, opts: KlineOptio
   if (opts.end) url += `&after=${opts.end}`;
   if (opts.start) url += `&before=${opts.start}`;
 
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   const json = await res.json();
   if (json.code !== '0' || !json.data) {
     throw new Error(`OKX kline error: ${json.msg || 'unknown'}`);

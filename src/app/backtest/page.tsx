@@ -5,15 +5,352 @@ import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/component
 
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
 
-import { fetchKlines, type Exchange } from '@/lib/klines';
-import { runBacktest, DEFAULT_PARAMS } from '@/lib/strategy/backtest';
-import type { BacktestParams, BacktestResult, TradeLog, BacktestChartData } from '@/lib/strategy/backtest';
+// ── Indicator helpers ──────────────────────────────────────────────────────────
+function ema(data: number[], period: number): number[] {
+  const k = 2 / (period + 1);
+  const out = [data[0]];
+  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
+  return out;
+}
+function rsi(data: number[], p = 14): number[] {
+  const out: number[] = Array(p).fill(50);
+  for (let i = p; i < data.length; i++) {
+    let g = 0, l = 0;
+    for (let j = i - p + 1; j <= i; j++) { const d = data[j] - data[j - 1]; d > 0 ? (g += d) : (l -= d); }
+    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
+  }
+  return out;
+}
+function macd(data: number[]) {
+  const dif = ema(data, 12).map((v, i) => v - ema(data, 26)[i]);
+  const dea = ema(dif, 9);
+  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
+}
 
-const DEF: BacktestParams = { ...DEFAULT_PARAMS };
+// ✅ Correct Wilder ADX (recursive smoothing, NOT rolling sum)
+function computeADX(highs: number[], lows: number[], closes: number[], period = 14): number[] {
+  const n = closes.length;
+  const adx: number[] = Array(period + 1).fill(20); // seed with neutral value
+
+  let smoothATR = 0, smoothDMp = 0, smoothDMm = 0;
+  // Seed first period
+  for (let i = 1; i <= period; i++) {
+    const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i-1]), Math.abs(lows[i] - closes[i-1]));
+    const up = highs[i] - highs[i-1];
+    const dn = lows[i-1] - lows[i];
+    smoothATR += tr;
+    smoothDMp += (up > dn && up > 0) ? up : 0;
+    smoothDMm += (dn > up && dn > 0) ? dn : 0;
+  }
+
+  let smoothDX = 0;
+  for (let i = period + 1; i < n; i++) {
+    const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i-1]), Math.abs(lows[i] - closes[i-1]));
+    const up = highs[i] - highs[i-1];
+    const dn = lows[i-1] - lows[i];
+    // Wilder smoothing: ATR(n) = ATR(n-1) - ATR(n-1)/period + TR
+    smoothATR = smoothATR - smoothATR / period + tr;
+    smoothDMp = smoothDMp - smoothDMp / period + ((up > dn && up > 0) ? up : 0);
+    smoothDMm = smoothDMm - smoothDMm / period + ((dn > up && dn > 0) ? dn : 0);
+    if (smoothATR === 0) { adx.push(adx[adx.length - 1]); continue; }
+    const diP = (smoothDMp / smoothATR) * 100;
+    const diM = (smoothDMm / smoothATR) * 100;
+    const diSum = diP + diM;
+    const dx = diSum === 0 ? 0 : Math.abs(diP - diM) / diSum * 100;
+    // Wilder smooth the DX into ADX
+    smoothDX = adx.length <= period + 1
+      ? dx
+      : adx[adx.length - 1] * (period - 1) / period + dx / period;
+    adx.push(smoothDX);
+  }
+  return adx;
+}
+
+// ── Types ──────────────────────────────────────────────────────────────────────
+interface TradeLog {
+  entryTime: string; exitTime: string;
+  entryTs: number; exitTs: number;
+  side: 'LONG' | 'SHORT';
+  entryPrice: number; exitPrice: number;
+  pnlPct: number; exitReason: string;
+}
+interface ChartData {
+  candles: CandlePoint[]; ema20: LinePoint[]; ema55: LinePoint[];
+  rsi: LinePoint[]; macdHist: HistPoint[]; macdDif: LinePoint[]; macdDea: LinePoint[];
+  markers: TradeMarker[];
+}
+interface BacktestResult {
+  totalReturn: number; winRate: number; totalTrades: number;
+  profitFactor: number; maxDrawdown: number; calmar: number; sharpe: number;
+  avgTrade: number;
+  trades: TradeLog[]; chartData: ChartData;
+}
+interface Params {
+  symbol: string; interval: string; limit: number;
+  ema1: number; ema2: number; rsiP: number;
+  tpPct: number; tpQtyPct: number; tsPct: number;
+  slPct: number; riskPct: number; cooldown: number; capital: number;
+  adxPeriod: number; adxMin: number;
+  startTime?: string; endTime?: string;
+}
+
+const DEF: Params = {
+  symbol: 'BTCUSDT', interval: '4h', limit: 1000,
+  ema1: 20, ema2: 55, rsiP: 14,
+  tpPct: 3, tpQtyPct: 50, tsPct: 1.5,
+  slPct: 2, riskPct: 1, cooldown: 3, capital: 10000,
+  adxPeriod: 14, adxMin: 20,
+  startTime: '', endTime: '',
+};
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  策略：EMA20/55 趋势排列 + MACD ✅金叉/死叉（瞬时交叉） + ADX 趋势强度
+//
+//  ✅ 关键修正：入场使用 CROSSOVER（只在穿越的那一根触发），不使用状态判断
+//  ✅ 平仓也使用 CROSSOVER（死叉/金叉那一根），不持续监测状态
+// ══════════════════════════════════════════════════════════════════════════════
+function runBacktest(raw: number[][], p: Params): BacktestResult {
+  const ts     = raw.map(k => Math.floor(k[0] / 1000));
+  const closes = raw.map(k => k[4]);
+
+  const e20 = ema(closes, p.ema1);
+  const e55 = ema(closes, p.ema2);
+  const rv  = rsi(closes, p.rsiP);
+  const { dif, dea, hist } = macd(closes);
+
+  // ADX – correct Wilder implementation
+  const highs  = raw.map(k => k[2]);
+  const lows   = raw.map(k => k[3]);
+  const adxArr = computeADX(highs, lows, closes, p.adxPeriod);
+
+  // ── Chart 数据 ──────────────────────────────────────────────────────────────
+  const candles:  CandlePoint[] = raw.map((k, i) => ({ time: ts[i], open: k[1], high: k[2], low: k[3], close: k[4] }));
+  const ema20s:   LinePoint[]   = e20.map((v, i)  => ({ time: ts[i], value: v }));
+  const ema55s:   LinePoint[]   = e55.map((v, i)  => ({ time: ts[i], value: v }));
+  const rsiS:     LinePoint[]   = rv.map((v, i)   => ({ time: ts[i], value: v }));
+  const macdHist: HistPoint[]   = hist.map((v, i) => ({ time: ts[i], value: v, color: v >= 0 ? 'rgba(34,197,94,0.8)' : 'rgba(239,68,68,0.8)' }));
+  const macdDif:  LinePoint[]   = dif.map((v, i)  => ({ time: ts[i], value: v }));
+  const macdDea:  LinePoint[]   = dea.map((v, i)  => ({ time: ts[i], value: v }));
+  const markers:  TradeMarker[] = [];
+
+  let capital = p.capital;
+  let pos: null | {
+    side: 'LONG' | 'SHORT';
+    entry: number; qty: number; sl: number;
+    entryTs: number; entryIdx: number;
+    highestPrice: number; tpActive: boolean; tpPrice: number;
+  } = null;
+  const trades: TradeLog[] = [];
+  let cool = 0;
+  const equity: number[] = [capital];
+
+  for (let i = 30; i < closes.length; i++) {
+    const price  = closes[i];
+    const unreal = pos ? (price - pos.entry) * pos.qty * (pos.side === 'LONG' ? 1 : -1) : 0;
+    if (cool > 0) { cool--; equity.push(capital + unreal); continue; }
+
+    // ── 1. EMA 趋势排列 ────────────────────────────────────────────────────────
+    const bullTrend = e20[i] > e55[i];  // 多头排列
+    const bearTrend = e20[i] < e55[i];  // 空头排列
+
+    // ── 2. ✅ MACD 交叉（Crossover — 只在穿越那根触发，非持续状态）────────────
+    const macdCrossUp   = dif[i] > dea[i] && dif[i-1] <= dea[i-1]; // ✅ 金叉（DIF 上穿 DEA）
+    const macdCrossDown = dif[i] < dea[i] && dif[i-1] >= dea[i-1]; // ✅ 死叉（DIF 下穿 DEA）
+
+    // 用于平仓判断的 MACD 状态（已持仓时看趋势有没有翻转）
+    const macdBull = dif[i] > dea[i];
+    const macdBear = dif[i] < dea[i];
+
+    // ── 3. ADX 趋势强度（Wilder 正版）───────────────────────────────────────────
+    const adxOk = adxArr[i] >= p.adxMin;
+
+    // ── 平仓 ──────────────────────────────────────────────────────────────────
+    if (pos) {
+      let exitReason = '';
+      let exitPrice  = price;
+
+      if (pos.side === 'LONG') {
+        pos.highestPrice = Math.max(pos.highestPrice, price);
+
+        if (!pos.tpActive && price >= pos.tpPrice) {
+          const sellQty = pos.qty * (p.tpQtyPct / 100);
+          capital += (pos.tpPrice - pos.entry) * sellQty;
+          trades.push({
+            entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+            exitTime:  new Date(ts[i]       * 1000).toLocaleString('zh-CN'),
+            entryTs: pos.entryTs, exitTs: ts[i], side: pos.side, entryPrice: pos.entry, exitPrice: pos.tpPrice, pnlPct: p.tpPct, exitReason: '部分止盈'
+          });
+          markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#3b82f6', text: `TP ${p.tpPct}%`, size: 1 });
+          pos.qty -= sellQty;
+          pos.tpActive = true;
+        }
+
+        if (pos.tpActive && price <= pos.highestPrice * (1 - p.tsPct / 100)) { exitReason = '移动止损'; }
+        else if (price <= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
+        else if (macdCrossDown) { exitReason = 'MACD 死叉'; }   // ✅ 用交叉退出
+        else if (!bullTrend)    { exitReason = 'EMA 空头排列'; }
+      } else {
+        pos.highestPrice = Math.min(pos.highestPrice, price);
+
+        if (!pos.tpActive && price <= pos.tpPrice) {
+          const sellQty = pos.qty * (p.tpQtyPct / 100);
+          capital += (pos.entry - pos.tpPrice) * sellQty;
+          trades.push({
+            entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+            exitTime:  new Date(ts[i]       * 1000).toLocaleString('zh-CN'),
+            entryTs: pos.entryTs, exitTs: ts[i], side: pos.side, entryPrice: pos.entry, exitPrice: pos.tpPrice, pnlPct: p.tpPct, exitReason: '部分止盈'
+          });
+          markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#3b82f6', text: `TP ${p.tpPct}%`, size: 1 });
+          pos.qty -= sellQty;
+          pos.tpActive = true;
+        }
+
+        if (pos.tpActive && price >= pos.highestPrice * (1 + p.tsPct / 100)) { exitReason = '移动止损'; }
+        else if (price >= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
+        else if (macdCrossUp) { exitReason = 'MACD 金叉'; }     // ✅ 用交叉退出
+        else if (!bearTrend)  { exitReason = 'EMA 多头排列'; }
+      }
+
+      if (exitReason) {
+        const pnl    = pos.side === 'LONG'
+          ? (exitPrice - pos.entry) * pos.qty
+          : (pos.entry - exitPrice) * pos.qty;
+        const pnlPct = pos.side === 'LONG'
+          ? (exitPrice - pos.entry) / pos.entry * 100
+          : (pos.entry - exitPrice) / pos.entry * 100;
+        capital += pnl;
+        trades.push({
+          entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+          exitTime:  new Date(ts[i]       * 1000).toLocaleString('zh-CN'),
+          entryTs: pos.entryTs, exitTs: ts[i],
+          side: pos.side, entryPrice: pos.entry, exitPrice, pnlPct, exitReason,
+        });
+        markers.push({
+          time: ts[i],
+          position: pos.side === 'LONG' ? 'aboveBar' : 'belowBar',
+          shape:    pos.side === 'LONG' ? 'arrowDown' : 'arrowUp',
+          color: pnlPct >= 0 ? '#3b82f6' : '#9ca3af',
+          text: `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`,
+          size: 1,
+        });
+        pos = null; cool = p.cooldown;
+      }
+    }
+
+    // ── 开仓：✅ MACD 金叉/死叉 + EMA 趋势 + ADX 强度 ──────────────────────────
+    if (!pos) {
+      if (bullTrend && macdCrossUp && adxOk) {              // ✅ 金叉那根才入
+        const sl  = price * (1 - p.slPct / 100);
+        const qty = (capital * p.riskPct / 100) / (price - sl);
+        pos = { side: 'LONG', entry: price, qty, sl, entryTs: ts[i], entryIdx: i, highestPrice: price, tpActive: false, tpPrice: price * (1 + p.tpPct / 100) };
+        markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#22c55e', text: `L↑ ADX${adxArr[i].toFixed(0)}`, size: 1 });
+      } else if (bearTrend && macdCrossDown && adxOk) {     // ✅ 死叉那根才入
+        const sl  = price * (1 + p.slPct / 100);
+        const qty = (capital * p.riskPct / 100) / (sl - price);
+        pos = { side: 'SHORT', entry: price, qty, sl, entryTs: ts[i], entryIdx: i, highestPrice: price, tpActive: false, tpPrice: price * (1 - p.tpPct / 100) };
+        markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#ef4444', text: `S↓ ADX${adxArr[i].toFixed(0)}`, size: 1 });
+      }
+    }
+
+    equity.push(capital + (pos ? (price - pos.entry) * pos.qty * (pos.side === 'LONG' ? 1 : -1) : 0));
+  }
+
+  const wins = trades.filter(t => t.pnlPct > 0);
+  const loss = trades.filter(t => t.pnlPct <= 0);
+  const gp   = wins.reduce((s, t) => s + t.pnlPct, 0);
+  const gl   = Math.abs(loss.reduce((s, t) => s + t.pnlPct, 0));
+  let peak = equity[0], maxDD = 0;
+  equity.forEach(e => { if (e > peak) peak = e; const d = (peak - e) / peak * 100; if (d > maxDD) maxDD = d; });
+  const totalReturn = (capital - p.capital) / p.capital * 100;
+
+  // Calmar ratio
+  const calmar = totalReturn / (maxDD || 1);
+
+  // Sharpe ratio calculation (annualized)
+  let sharpeRatio = 0;
+  if (equity.length > 1) {
+    const returns: number[] = [];
+    for (let i = 1; i < equity.length; i++) {
+      if (equity[i - 1] > 0) {
+        returns.push((equity[i] - equity[i - 1]) / equity[i - 1]);
+      } else {
+        returns.push(0);
+      }
+    }
+    const avgReturn = returns.reduce((a, b) => a + b, 0) / returns.length;
+    const stdDevReturn = Math.sqrt(returns.reduce((a, b) => a + Math.pow(b - avgReturn, 2), 0) / returns.length);
+    
+    let barsPerYear = 365;
+    if (p.interval.endsWith('m')) {
+      barsPerYear = 365 * 24 * 60 / parseInt(p.interval);
+    } else if (p.interval.endsWith('h')) {
+      barsPerYear = 365 * 24 / parseInt(p.interval);
+    } else if (p.interval.endsWith('d')) {
+      barsPerYear = 365 / parseInt(p.interval);
+    }
+    
+    if (stdDevReturn !== 0) {
+      sharpeRatio = (avgReturn / stdDevReturn) * Math.sqrt(barsPerYear);
+    }
+  }
+
+  const avgTrade = trades.length ? trades.reduce((a, b) => a + b.pnlPct, 0) / trades.length : 0;
+
+  return {
+    totalReturn,
+    winRate: trades.length ? wins.length / trades.length * 100 : 0,
+    totalTrades: trades.length,
+    profitFactor: gl === 0 ? 999 : gp / gl,
+    maxDrawdown: maxDD,
+    calmar,
+    sharpe: sharpeRatio,
+    avgTrade,
+    trades,
+    chartData: { candles, ema20: ema20s, ema55: ema55s, rsi: rsiS, macdHist, macdDif, macdDea, markers },
+  };
+}
+
+// ── 多交易所 K 线获取（客户端） ──────────────────────────────────────────────
+const BYBIT_INTERVAL_MAP: Record<string, string> = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','12h':'720','1d':'D','1w':'W'};
+const OKX_INTERVAL_MAP: Record<string, string> = {'1m':'1m','3m':'3m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','2h':'2H','4h':'4H','6h':'6H','12h':'12H','1d':'1D','1w':'1W'};
+
+async function fetchBacktestKlines(exchange: string, symbol: string, interval: string, limit: number, startTime?: string, endTime?: string): Promise<number[][]> {
+  if (exchange === 'binance') {
+    let url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&startTime=${ts}`; }
+    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&endTime=${ts}`; }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Binance API 请求失败');
+    const raw: any[][] = await res.json();
+    return raw.map(k => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]);
+  } else if (exchange === 'okx') {
+    const okxSymbol = symbol.replace('USDT', '-USDT-SWAP');
+    const okxInterval = OKX_INTERVAL_MAP[interval] || interval;
+    let url = `https://www.okx.com/api/v5/market/candles?instId=${okxSymbol}&bar=${okxInterval}&limit=${limit}`;
+    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&after=${ts}`; }
+    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&before=${ts}`; }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('OKX API 请求失败');
+    const json = await res.json();
+    if (json.code !== '0' || !json.data) throw new Error(`OKX: ${json.msg || '未知错误'}`);
+    return (json.data as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]).reverse();
+  } else {
+    // Bybit (default)
+    const bybitInterval = BYBIT_INTERVAL_MAP[interval] || interval;
+    let url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=${bybitInterval}&limit=${limit}`;
+    if (startTime) { const ts = new Date(startTime).getTime(); if (!isNaN(ts)) url += `&start=${ts}`; }
+    if (endTime) { const ts = new Date(endTime).getTime(); if (!isNaN(ts)) url += `&end=${ts}`; }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Bybit API 请求失败');
+    const json = await res.json();
+    if (json.retCode !== 0 || !json.result?.list) throw new Error(`Bybit: ${json.retMsg || '未知错误'}`);
+    return (json.result.list as string[][]).map((k: string[]) => [parseInt(k[0]), parseFloat(k[1]), parseFloat(k[2]), parseFloat(k[3]), parseFloat(k[4])]).reverse();
+  }
+}
 
 // ── Page ───────────────────────────────────────────────────────────────────────
 export default function BacktestPage() {
-  const [p, setP]           = useState<BacktestParams>(DEF);
+  const [p, setP]           = useState<Params>(DEF);
   const [result, setResult] = useState<BacktestResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError]   = useState('');
@@ -26,21 +363,18 @@ export default function BacktestPage() {
     }).catch(() => {});
   }, []);
 
-  const set = (k: keyof BacktestParams, v: string | number) => setP(prev => ({ ...prev, [k]: v }));
+  const set = (k: keyof Params, v: string | number) => setP(prev => ({ ...prev, [k]: v }));
 
   const run = async () => {
     setLoading(true); setError(''); setResult(null);
     try {
-      const opts: { limit: number; start?: number; end?: number } = { limit: p.limit };
-      if (p.startTime) { const ts = new Date(p.startTime).getTime(); if (!isNaN(ts)) opts.start = ts; }
-      if (p.endTime) { const ts = new Date(p.endTime).getTime(); if (!isNaN(ts)) opts.end = ts; }
-      const klines = await fetchKlines(exchange as Exchange, p.symbol, p.interval, opts);
+      const klines = await fetchBacktestKlines(exchange, p.symbol, p.interval, p.limit, p.startTime, p.endTime);
       setResult(runBacktest(klines, p));
     } catch (e: unknown) { setError(e instanceof Error ? e.message : '未知错误'); }
     finally { setLoading(false); }
   };
 
-  const F = ({ label, k, step = 1, type = 'number' }: { label: string; k: keyof BacktestParams; step?: number; type?: string }) => (
+  const F = ({ label, k, step = 1, type = 'number' }: { label: string; k: keyof Params; step?: number; type?: string }) => (
     <div className="form-group" style={{ marginBottom: 12 }}>
       <label className="form-label" style={{ minHeight: 18, display: 'flex', alignItems: 'flex-end' }}>{label}</label>
       <input className="form-input" type={type} step={step} value={p[k] as number | string} onChange={e => set(k, type === 'number' ? +e.target.value : e.target.value)} />
