@@ -216,6 +216,7 @@ export async function POST(req: Request) {
         // 发送离场分析图片到 TG
         if (tgToken && tgChatId) {
           try {
+            const actualClosePrice = parseFloat(closeRes.result?.avgPrice) || price;
             const snapInterval = intervalStr !== '未知' ? intervalStr : '4h';
             const exchange: Exchange = settings.exchange || 'bybit';
             const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 200 });
@@ -242,7 +243,7 @@ export async function POST(req: Request) {
                 interval: snapInterval,
                 side: currentSide as 'LONG' | 'SHORT',
                 entryPrice: avgEntryPrice,
-                exitPrice: price,
+                exitPrice: actualClosePrice,
                 qty: posQty,
                 pnl: closedPnl,
                 pnlPct,
@@ -332,6 +333,9 @@ export async function POST(req: Request) {
       if (tgToken && tgChatId) await sendTelegram(tgToken, tgChatId, `❌ TradingBot 自动${isPyramiding ? '加仓' : '建仓'}失败: \n${orderRes.retMsg}`);
       return NextResponse.json({ error: orderRes.retMsg }, { status: 400 });
     }
+
+    // 从 Bybit 返回值取实际成交均价（不是 K线收盘价）
+    const actualFillPrice = parseFloat(orderRes.result?.avgPrice) || price;
 
     // 5.1 加仓后：重新获取仓位均价，按均价设置整体止损
     if (isPyramiding) {
@@ -430,7 +434,7 @@ export async function POST(req: Request) {
           orderId: orderRes.result?.orderId,
           symbol,
           side: signal,
-          price,
+          price: actualFillPrice,
           ema20: e20Arr[last],
           ema55: e55Arr[last],
           rsi: rsiArr[last],
@@ -469,7 +473,7 @@ export async function POST(req: Request) {
             symbol,
             interval: snapInterval,
             side: signal as 'LONG' | 'SHORT',
-            price,
+            price: actualFillPrice,
             qty,
             slPrice,
             tpPrice,
@@ -488,15 +492,15 @@ export async function POST(req: Request) {
           };
 
           const imageBuffer = await generateTradeCardImage(cardData);
-          const caption = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n${isLong ? '🟢 做多' : '🔴 做空'} | $${price} | ${qty} ${symbol}${tpMsg}`;
+          const caption = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n${isLong ? '🟢 做多' : '🔴 做空'} | $${actualFillPrice} | ${qty} ${symbol}${tpMsg}`;
           await sendTelegramPhoto(tgToken, tgChatId, imageBuffer, caption);
         } else {
-          const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 信号触发价: $${price}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
+          const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 入场价: $${actualFillPrice}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
           await sendTelegram(tgToken, tgChatId, msg);
         }
       } catch (e) {
         console.error('[TG Card] Failed to generate image, falling back to text:', e);
-        const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 信号触发价: $${price}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
+        const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 入场价: $${actualFillPrice}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
         await sendTelegram(tgToken, tgChatId, msg);
       }
     } else {
