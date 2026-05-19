@@ -25,6 +25,7 @@ export default function LogsPage() {
   const [symbol] = useState('BTCUSDT'); 
   const [limit, setLimit] = useState(100);
   const [hasMore, setHasMore] = useState(false);
+  const [showFunding, setShowFunding] = useState(true); // default show funding
 
   const fetchLogs = useCallback(async (currentLimit: number) => {
     if (!globalCache.logsLoaded) setLoading(true);
@@ -59,6 +60,9 @@ export default function LogsPage() {
     setLimit(prev => prev + 100);
   };
 
+  // Filter: optionally hide funding fees
+  const filteredTrades = showFunding ? trades : trades.filter(t => t.execType !== 'Funding' && t.execType !== 'Settle');
+
   return (
     <>
       <div className="page-header">
@@ -74,8 +78,12 @@ export default function LogsPage() {
       </div>
 
       <div className="card">
-        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-           <span>{symbol} 执行记录 (当前显示 {trades.length} 笔)</span>
+        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+           <span>{symbol} 执行记录 (当前显示 {filteredTrades.length} 笔)</span>
+           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer', userSelect: 'none' }}>
+             <input type="checkbox" checked={showFunding} onChange={e => setShowFunding(e.target.checked)} style={{ accentColor: 'var(--accent-blue)' }} />
+             <span>显示资金费用</span>
+           </label>
         </div>
 
         {error && (
@@ -93,21 +101,21 @@ export default function LogsPage() {
                 <th>来源</th>
                 <th>K线周期</th>
                 <th>类型</th>
-                <th>成交均价</th>
+                <th>入场价</th>
                 <th>数量</th>
                 <th>成交额</th>
                 <th>手续费方</th>
               </tr>
             </thead>
             <tbody>
-              {trades.length === 0 && !loading && !error ? (
+              {filteredTrades.length === 0 && !loading && !error ? (
                 <tr>
                   <td colSpan={9} style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
                     暂无由于此策略产生的成交记录，或者 API 未配置正确
                   </td>
                 </tr>
               ) : (
-                trades.map((t) => {
+                filteredTrades.map((t) => {
                   const isBuy = t.side === 'Buy';
                   const isClose = t.closedSize > 0;
                   const isFunding = t.execType === 'Funding' || t.execType === 'Settle';
@@ -115,8 +123,12 @@ export default function LogsPage() {
                   
                   return (
                     <tr key={t.execId}>
-                      <td style={{ color: 'var(--text-secondary)' }}>
-                        {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })} <span style={{fontSize: 10, color: 'var(--text-muted)'}}>UTC</span>
+                      <td style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                        <div>{new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })}</div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                          {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}
+                          <span style={{ fontSize: 9, marginLeft: 2 }}>+8</span>
+                        </div>
                       </td>
                       <td style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
                         {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
@@ -165,7 +177,7 @@ export default function LogsPage() {
           </div>
         )}
         
-        {loading && trades.length > 0 && (
+        {loading && filteredTrades.length > 0 && (
           <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)' }}>
             <span className="spinner" style={{ marginRight: 8 }} /> 加载中...
           </div>
