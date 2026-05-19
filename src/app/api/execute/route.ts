@@ -302,11 +302,33 @@ export async function POST(req: Request) {
     const riskAmount = totalEquity * (riskPct / 100);
     const isLong = signal === 'LONG';
     
-    // 首次建仓：基于当前价格计算止损
-    // 加仓：先用当前价格计算数量，下单后再按均价重新设置止损
-    let slPrice = isLong ? price * (1 - slPct / 100) : price * (1 + slPct / 100);
-    const slDist = Math.abs(price - slPrice);
-    let qty = riskAmount / slDist;
+    let slPrice: number;
+    let slDist: number;
+    let qty: number;
+
+    if (isPyramiding && openPos) {
+      // ── 加仓：预估均价 → 算真实止损距离 → 算数量 ──
+      const oldAvg = parseFloat(openPos.avgPrice || '0');
+      const oldQty = parseFloat(openPos.size || '0');
+
+      // 第一轮近似：用当前价 × slPct 算出粗略数量
+      const approxQty = riskAmount / (price * slPct / 100);
+
+      // 用粗略数量预估加仓后的均价
+      const estAvg = (oldAvg * oldQty + price * approxQty) / (oldQty + approxQty);
+
+      // 用预估均价算出真实止损位和止损距离
+      slPrice = isLong ? estAvg * (1 - slPct / 100) : estAvg * (1 + slPct / 100);
+      slDist = Math.abs(price - slPrice);
+
+      // 用真实止损距离算最终加仓数量
+      qty = riskAmount / slDist;
+    } else {
+      // ── 首次建仓：直接用当前价算 ──
+      slPrice = isLong ? price * (1 - slPct / 100) : price * (1 + slPct / 100);
+      slDist = Math.abs(price - slPrice);
+      qty = riskAmount / slDist;
+    }
     
     // BTC typical rounding (Bybit requires 3 decimals for BTCUSDT)
     qty = Math.floor(qty * 1000) / 1000;
