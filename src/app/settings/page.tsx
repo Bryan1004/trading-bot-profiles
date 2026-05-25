@@ -18,6 +18,12 @@ interface Settings {
   cooldownBars?: number;
   symbols?: string[];
   totalRiskCap?: number;
+  circuitBreakerEnabled?: boolean;
+  maxDrawdownPct?: number;
+  maxConsecutiveLossDays?: number;
+  maxDailyLossPct?: number;
+  maxLeverage?: number;
+  maxMonthLossPct?: number;
 }
 
 type ToastState = { msg: string; type: 'success' | 'error' } | null;
@@ -34,6 +40,12 @@ export default function SettingsPage() {
     cooldownBars: 3,
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'],
     totalRiskCap: 3,
+    circuitBreakerEnabled: true,
+    maxDrawdownPct: 15,
+    maxConsecutiveLossDays: 3,
+    maxDailyLossPct: 5,
+    maxLeverage: 3,
+    maxMonthLossPct: 5,
   });
   const [showKey, setShowKey] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
@@ -109,6 +121,20 @@ export default function SettingsPage() {
       showToast('请求失败，请检查网络或 Token', 'error');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const resetPeakEquity = async () => {
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetPeakEquity: true }),
+      });
+      if (!res.ok) throw new Error('重置失败');
+      showToast('权益峰值已重置 ✓', 'success');
+    } catch {
+      showToast('重置失败，请检查网络', 'error');
     }
   };
 
@@ -339,6 +365,105 @@ export default function SettingsPage() {
               <label className="form-label">剩余仓位：移动止损回撤距离 (%)</label>
               <input type="number" className="form-input" step="0.1" value={settings.tsPct ?? 1} onChange={e => set('tsPct', +e.target.value)} />
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>达到首屏止盈后激活。若设定 1%，则从最高点回落 1% 时自动全部清仓。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 熔断保护 */}
+      <div className="section" style={{ marginBottom: 16 }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div className="card-header header-actions" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>🛡️ 熔断保护</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-outline" onClick={resetPeakEquity} style={{ padding: '4px 12px', fontSize: 13, height: 32 }}>
+                🔄 重置权益峰值
+              </button>
+              <button className="btn btn-primary" onClick={saveSettings} disabled={saving} style={{ padding: '4px 12px', fontSize: 13, height: 32 }}>
+                {saving ? <><span className="spinner" /> 保存中</> : '💾 保存配置'}
+              </button>
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={settings.circuitBreakerEnabled ?? true}
+                onChange={e => set('circuitBreakerEnabled', e.target.checked)}
+                style={{ width: 16, height: 16, cursor: 'pointer' }}
+              />
+              启用熔断保护
+            </label>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+              达到阈值时自动暂停交易并发送通知
+            </div>
+          </div>
+
+          <div className="grid-2" style={{ gap: 16, marginTop: 4 }}>
+            <div className="form-group">
+              <label className="form-label">最大回撤阈值 (%)</label>
+              <input
+                type="number"
+                className="form-input"
+                step="0.1"
+                min="1"
+                max="50"
+                value={settings.maxDrawdownPct ?? 15}
+                onChange={e => set('maxDrawdownPct', +e.target.value)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>从权益峰值回撤超过此比例时触发</div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">最大连续亏损天数</label>
+              <input
+                type="number"
+                className="form-input"
+                min="1"
+                max="30"
+                value={settings.maxConsecutiveLossDays ?? 3}
+                onChange={e => set('maxConsecutiveLossDays', +e.target.value)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>连续亏损达到此天数时触发</div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">单日最大亏损 (%)</label>
+              <input
+                type="number"
+                className="form-input"
+                step="0.1"
+                min="0.5"
+                max="20"
+                value={settings.maxDailyLossPct ?? 5}
+                onChange={e => set('maxDailyLossPct', +e.target.value)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>当日亏损超过此比例时触发</div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">最大杠杆</label>
+              <input
+                type="number"
+                className="form-input"
+                step="0.1"
+                min="1"
+                max="100"
+                value={settings.maxLeverage ?? 3}
+                onChange={e => set('maxLeverage', +e.target.value)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>仓位杠杆超过此倍数时触发</div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">30日亏损阈值 (%)</label>
+              <input
+                type="number"
+                className="form-input"
+                step="0.1"
+                min="1"
+                max="50"
+                value={settings.maxMonthLossPct ?? 5}
+                onChange={e => set('maxMonthLossPct', +e.target.value)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>30日累计亏损超过此比例时触发</div>
             </div>
           </div>
         </div>

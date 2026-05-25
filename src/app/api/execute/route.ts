@@ -93,6 +93,68 @@ async function requestBybit(baseUrl: string, apiKey: string, apiSecret: string, 
   return res.json();
 }
 
+// ── 熔断检查 ──────────────────────────────────────────────────────────────────
+const CB_MAX_DRAWDOWN = 15;
+const CB_MAX_CONSECUTIVE_LOSS = 3;
+const CB_MAX_DAILY_LOSS = 5;
+const CB_MAX_LEVERAGE = 3;
+const CB_MAX_MONTH_LOSS = 5;
+
+async function checkCircuitBreaker(settings: Record<string, any>): Promise<{ triggered: boolean; reason: string }> {
+  try {
+    const { apiKey, apiSecret } = settings;
+    if (!apiKey || !apiSecret) return { triggered: false, reason: '' };
+    const endpoints = ['https://api.bybit.com', 'https://api-demo.bybit.com'];
+    let validUrl = '';
+    for (const url of endpoints) {
+      try {
+        const bal = await requestBybit(url, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+        if (bal.retCode === 0) { validUrl = url; break; }
+      } catch { /* try next */ }
+    }
+    if (!validUrl) return { triggered: false, reason: '' };
+    const balRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+    const equity = parseFloat(balRes.result?.list?.[0]?.totalEquity || '0');
+    const posRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear' });
+    const openPositions = (posRes.result?.list || []).filter((p: any) => parseFloat(p.size) > 0);
+    let totalPosVal = 0;
+    for (const p of openPositions) totalPosVal += Math.abs(parseFloat(p.size)) * parseFloat(p.markPrice || '0');
+    const pnlRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', { category: 'linear', limit: '10' });
+    const closedTrades = pnlRes.result?.list || [];
+    let peak = settings.peakEquity as number || equity;
+    let needsSave = false;
+    if (!settings.peakEquity) { peak = equity; needsSave = true; }
+    else if (equity > peak) { peak = equity; needsSave = true; }
+    if (needsSave) { settings.peakEquity = peak; writeSettings(settings); }
+    const ddPct = peak > 0 ? ((peak - equity) / peak) * 100 : 0;
+    const todayStart = new Date(); todayStart.setUTCHours(0,0,0,0);
+    const dailyMap = new Map<string, number>();
+    for (const t of closedTrades) {
+      const ts = parseInt(t.createdTime || '0'); if (ts <= 0) continue;
+      const d = new Date(ts); const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
+      dailyMap.set(key, (dailyMap.get(key)||0) + parseFloat(t.closedPnl??t.realisedPnl??'0'));
+    }
+    const sorted = Array.from(dailyMap).sort((a,b)=>b[0].localeCompare(a[0]));
+    let lossDays = 0; for (const [,pnl] of sorted) { if (pnl<0) lossDays++; else break; }
+    let todayPnl = 0;
+    for (const t of closedTrades) if (parseInt(t.createdTime||'0') >= todayStart.getTime()) todayPnl += parseFloat(t.closedPnl??t.realisedPnl??'0');
+    const dailyLossPct = equity > 0 ? (Math.abs(todayPnl)/equity)*100 : 0;
+    const lev = equity > 0 ? totalPosVal/equity : 0;
+    const thirtyAgo = Date.now() - 30*24*60*60*1000;
+    let monthPnl = 0;
+    for (const t of closedTrades) if (parseInt(t.createdTime||'0') >= thirtyAgo) monthPnl += parseFloat(t.closedPnl??t.realisedPnl??'0');
+    const monthLossPct = equity > 0 ? (Math.abs(monthPnl)/equity)*100 : 0;
+    const r: string[] = [];
+    if (ddPct >= CB_MAX_DRAWDOWN) r.push(`回撤 ${ddPct.toFixed(2)}% 超过 ${CB_MAX_DRAWDOWN}%`);
+    if (lossDays >= CB_MAX_CONSECUTIVE_LOSS) r.push(`连续 ${lossDays} 天亏损`);
+    if (todayPnl < 0 && dailyLossPct >= CB_MAX_DAILY_LOSS) r.push(`今日亏损 ${dailyLossPct.toFixed(2)}% 超过 ${CB_MAX_DAILY_LOSS}%`);
+    if (lev >= CB_MAX_LEVERAGE) r.push(`杠杆 ${lev.toFixed(2)}x 超过 ${CB_MAX_LEVERAGE}x`);
+    if (monthPnl < 0 && monthLossPct >= CB_MAX_MONTH_LOSS) r.push(`30天亏损 ${monthLossPct.toFixed(2)}% 超过 ${CB_MAX_MONTH_LOSS}%`);
+    return { triggered: r.length > 0, reason: r.join('; ') };
+  } catch { return { triggered: false, reason: '' }; }
+}
+// ──────────────────────────────────────────────────────────────────────────────
+
 async function sendTelegram(token: string, chatId: string, msg: string) {
   try {
     const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -156,6 +218,15 @@ export async function POST(req: Request) {
       } catch {}
     }
     if (!validUrl) return NextResponse.json({ error: 'Invalid API Key' }, { status: 400 });
+
+    // ── 0.5 Circuit Breaker Check ──
+    const cb = await checkCircuitBreaker(settings);
+    if (cb.triggered) {
+      console.warn(`[CircuitBreaker] 熔断已触发: ${cb.reason}`);
+      if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `🔥 TradingBot 熔断触发! 跳过信号执行。\\n原因: ${cb.reason}`);
+      return NextResponse.json({ rejected: true, reason: `熔断已触发: ${cb.reason}`, circuitBreaker: true });
+    }
+    // ──────────────────────────────
 
     // 2. Check current position & Handle Reversals
     const posRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear', symbol });

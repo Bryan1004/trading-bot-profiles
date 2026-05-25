@@ -90,6 +90,7 @@ export default function HomePage() {
   const [closeAllMsg, setCloseAllMsg]         = useState('');
   const [chartData, setChartData]           = useState<ChartData | null>(globalCache.dashboardChartData || null);
   const [realTradesLoaded, setRealTradesLoaded] = useState(globalCache.realTradesLoaded || false);
+  const [circuitBreaker, setCircuitBreaker]     = useState<any>(globalCache.circuitBreaker || null);
   const lastExecRef                 = useRef<number>(globalCache.lastExecTime || 0);
 
   const fetchBalance = useCallback(async () => {
@@ -164,6 +165,16 @@ export default function HomePage() {
       setChartData(prev => prev ? { ...prev, markers } : null);
     } catch { /* 拉取失败不影响其他展示 */ }
   }, [symbol]);
+
+  const fetchCircuitBreaker = useCallback(async () => {
+    try {
+      const res = await fetch('/api/circuit-breaker');
+      if (!res.ok) return;
+      const json = await res.json();
+      setCircuitBreaker(json);
+      globalCache.circuitBreaker = json;
+    } catch { /* silently ignore */ }
+  }, []);
 
   const fetchData = useCallback(async (isInitial = false) => {
     try {
@@ -312,6 +323,7 @@ export default function HomePage() {
     }
     fetchBalance();
     fetchTrades();
+    fetchCircuitBreaker();
     // Monitor for closed positions (TP/SL) and send TG notifications
     const fetchMonitor = () => fetch(`/api/monitor?symbol=${symbol}`).catch(() => {});
     fetchMonitor();
@@ -319,8 +331,9 @@ export default function HomePage() {
     const iv2 = setInterval(fetchBalance, 10_000);
     const iv3 = setInterval(fetchTrades,  10_000);
     const iv4 = setInterval(fetchMonitor, 30_000); // check every 30s
-    return () => { clearInterval(iv1); clearInterval(iv2); clearInterval(iv3); clearInterval(iv4); };
-  }, [fetchBalance, fetchTrades, symbol, intervalTime]); // Only intervalTime change should trigger non-initial fetchData
+    const iv5 = setInterval(fetchCircuitBreaker, 10_000);
+    return () => { clearInterval(iv1); clearInterval(iv2); clearInterval(iv3); clearInterval(iv4); clearInterval(iv5); };
+  }, [fetchBalance, fetchTrades, fetchCircuitBreaker, symbol, intervalTime]); // Only intervalTime change should trigger non-initial fetchData
 
   const toggleBot = async () => {
     const next = !botActive;
@@ -586,6 +599,114 @@ export default function HomePage() {
           )
         )}
       </div>
+
+      {/* ── 熔断保护 ── */}
+      {circuitBreaker && circuitBreaker.enabled && (
+        <div className="card" style={{
+          marginBottom: 16,
+          background: circuitBreaker.status === 'triggered'
+            ? 'rgba(239,68,68,0.12)'
+            : undefined,
+          borderColor: circuitBreaker.status === 'triggered'
+            ? 'rgba(239,68,68,0.4)'
+            : undefined,
+        }}>
+          {circuitBreaker.status === 'triggered' ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0' }}>
+              <span style={{ fontSize: 20 }}>⛔</span>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-red)' }}>熔断已触发</div>
+                <div style={{ fontSize: 12, color: 'var(--accent-red)', marginTop: 2, opacity: 0.85 }}>
+                  {circuitBreaker.triggeredReason || '风控条件达到阈值，交易已暂停'}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="card-header" style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 12 }}>
+                🛡️ 熔断保护
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                {/* 回撤 */}
+                <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>🛡️ 回撤</div>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.drawdownTriggered ? 'var(--accent-red)' : 'var(--text-primary)' }}>
+                    {circuitBreaker.drawdownPct.toFixed(2)}% / {circuitBreaker.maxDrawdownPct}%
+                  </div>
+                  <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
+                    <div style={{
+                      height: '100%', borderRadius: 2,
+                      width: `${Math.min(100, (circuitBreaker.drawdownPct / circuitBreaker.maxDrawdownPct) * 100)}%`,
+                      background: circuitBreaker.drawdownTriggered ? 'var(--accent-red)' : 'var(--accent-green)',
+                      transition: 'width 0.3s',
+                    }} />
+                  </div>
+                </div>
+                {/* 连续亏损 */}
+                <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>🔌 连续亏损</div>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.consecutiveLossTriggered ? 'var(--accent-red)' : 'var(--text-primary)' }}>
+                    {circuitBreaker.consecutiveLossDays}天 / {circuitBreaker.maxConsecutiveLossDays}天
+                  </div>
+                  <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
+                    <div style={{
+                      height: '100%', borderRadius: 2,
+                      width: `${Math.min(100, (circuitBreaker.consecutiveLossDays / circuitBreaker.maxConsecutiveLossDays) * 100)}%`,
+                      background: circuitBreaker.consecutiveLossTriggered ? 'var(--accent-red)' : 'var(--accent-green)',
+                      transition: 'width 0.3s',
+                    }} />
+                  </div>
+                </div>
+                {/* 今日PnL */}
+                <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>📉 今日PnL</div>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.dailyLossTriggered ? 'var(--accent-red)' : (circuitBreaker.todayPnL >= 0 ? 'var(--accent-green)' : 'var(--accent-red)') }}>
+                    {circuitBreaker.todayPnL >= 0 ? '+' : ''}{circuitBreaker.todayPnL.toFixed(2)} USDT
+                  </div>
+                  <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
+                    <div style={{
+                      height: '100%', borderRadius: 2,
+                      width: `${Math.min(100, (Math.abs(circuitBreaker.dailyLossPct) / circuitBreaker.maxDailyLossPct) * 100)}%`,
+                      background: circuitBreaker.dailyLossTriggered ? 'var(--accent-red)' : 'var(--accent-green)',
+                      transition: 'width 0.3s',
+                    }} />
+                  </div>
+                </div>
+                {/* 杠杆 */}
+                <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>⚖️ 杠杆</div>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.leverageTriggered ? 'var(--accent-red)' : 'var(--text-primary)' }}>
+                    {circuitBreaker.currentLeverage.toFixed(2)}x / {circuitBreaker.maxLeverage}x
+                  </div>
+                  <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
+                    <div style={{
+                      height: '100%', borderRadius: 2,
+                      width: `${Math.min(100, (circuitBreaker.currentLeverage / circuitBreaker.maxLeverage) * 100)}%`,
+                      background: circuitBreaker.leverageTriggered ? 'var(--accent-red)' : 'var(--accent-green)',
+                      transition: 'width 0.3s',
+                    }} />
+                  </div>
+                </div>
+                {/* 30日PnL */}
+                <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>📊 30日PnL</div>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.monthLossTriggered ? 'var(--accent-red)' : (circuitBreaker.monthPnL >= 0 ? 'var(--accent-green)' : 'var(--accent-red)') }}>
+                    {circuitBreaker.monthPnL >= 0 ? '+' : ''}{circuitBreaker.monthPnL.toFixed(2)} USDT
+                  </div>
+                  <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
+                    <div style={{
+                      height: '100%', borderRadius: 2,
+                      width: `${Math.min(100, (Math.abs(circuitBreaker.monthLossPct) / circuitBreaker.maxMonthLossPct) * 100)}%`,
+                      background: circuitBreaker.monthLossTriggered ? 'var(--accent-red)' : 'var(--accent-green)',
+                      transition: 'width 0.3s',
+                    }} />
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* ── 信号面板 ── */}
       <div className="section" style={{ marginBottom: 16 }}>
