@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import { fetchKlines, type Exchange } from '@/lib/klines';
 import { DEFAULT_PARAMS, type BacktestParams } from '@/lib/strategy/backtest';
-import { runOptimization, type OptimizeConfig, type OptimizeSummary } from '@/lib/strategy/optimizer';
+import { runOptimization, type OptimizeConfig } from '@/lib/strategy/optimizer';
 
 export async function POST(req: Request) {
   try {
@@ -14,10 +14,40 @@ export async function POST(req: Request) {
       limit = 500,
       baseParams,
       optimizeConfig,
+      // 前端直接发送的格式（page.tsx 使用的）
+      params: frontendParams,
+      target: frontendTarget,
     } = body;
 
-    if (!optimizeConfig) {
-      return NextResponse.json({ error: '缺少 optimizeConfig' }, { status: 400 });
+    // ── 适配前端格式 ──────────────────────────────────────────────────
+    // 前端发送: { params: { ema1: {min,max,step}, ... }, target: 'sharpe' }
+    // 后端期待: { optimizeConfig: { params: [{key,label,min,max,step}], target } }
+    let resolvedConfig: OptimizeConfig;
+
+    if (optimizeConfig) {
+      resolvedConfig = optimizeConfig;
+    } else if (frontendParams && frontendTarget) {
+      const paramLabels: Record<string, string> = {
+        ema1: 'EMA 快线周期', ema2: 'EMA 慢线周期',
+        slPct: '止损 %', tpPct: '止盈 %', tsPct: '移动回撤 %',
+        adxPeriod: 'ADX 周期', adxMin: 'ADX 阈值',
+        rsiP: 'RSI 周期', riskPct: '风险 %', tpQtyPct: '止盈比例 %', cooldown: '冷却期',
+      };
+      resolvedConfig = {
+        params: Object.entries(frontendParams as Record<string, {min: number; max: number; step: number}>).map(([key, range]) => ({
+          key: key as keyof BacktestParams,
+          label: paramLabels[key] || key,
+          min: range.min,
+          max: range.max,
+          step: range.step,
+        })),
+        target: frontendTarget as OptimizeConfig['target'],
+        minTrades: 3,
+        sortAsc: false,
+        topN: 30,
+      };
+    } else {
+      return NextResponse.json({ error: '缺少 optimizeConfig 或 params/target' }, { status: 400 });
     }
 
     // 获取 K 线数据
@@ -36,22 +66,31 @@ export async function POST(req: Request) {
     };
 
     // 执行优化
-    const summary = runOptimization(klines, mergedBase, optimizeConfig);
+    const summary = runOptimization(klines, mergedBase, resolvedConfig);
 
-    // 精简结果 payload：仅保留最后 5 笔交易，丢弃 chartData
-    const trimmed: OptimizeSummary = {
-      ...summary,
-      results: summary.results.map((r) => ({
-        ...r,
-        result: {
-          ...r.result,
-          trades: r.result.trades.slice(-5),
-          chartData: undefined as any,
-        },
-      })),
+    // ── 转换为前端格式 ────────────────────────────────────────────────
+    // 前端 page.tsx 期待: { params: {}, totalReturn, winRate, sharpe, calmar, profitFactor, trades }[]
+    type FrontendResult = {
+      params: Record<string, number>;
+      totalReturn: number;
+      winRate: number;
+      sharpe: number;
+      calmar: number;
+      profitFactor: number;
+      trades: number;
     };
 
-    return NextResponse.json(trimmed);
+    const results: FrontendResult[] = summary.results.map(r => ({
+      params: r.params as Record<string, number>,
+      totalReturn: r.result.totalReturn,
+      winRate: r.result.winRate,
+      sharpe: r.result.sharpe,
+      calmar: r.result.calmar,
+      profitFactor: r.result.profitFactor,
+      trades: r.result.trades.length,
+    }));
+
+    return NextResponse.json(results);
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
