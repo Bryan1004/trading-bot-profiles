@@ -447,9 +447,13 @@ export default function HomePage() {
                 value={symbol}
                 onChange={e => setSymbol(e.target.value)}
                 style={{
-                  fontSize: 12, padding: '2px 6px', borderRadius: 4,
+                  fontSize: 12, padding: '2px 20px 2px 6px', borderRadius: 4,
                   border: '1px solid var(--border)', background: 'var(--bg-secondary)',
                   color: 'var(--text-primary)', fontWeight: 600, cursor: 'pointer',
+                  appearance: 'none',
+                  backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'10\' height=\'10\' fill=\'none\' stroke=\'%237a8499\' stroke-width=\'2\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Cpath d=\'m3 4 3 3 3-3\'/%3E%3C/svg%3E")',
+                  backgroundRepeat: 'no-repeat',
+                  backgroundPosition: 'right 5px center',
                 }}
               >
                 {symbols.map(s => (

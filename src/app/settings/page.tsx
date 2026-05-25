@@ -287,14 +287,42 @@ export default function SettingsPage() {
 
           <div className="form-group">
             <label className="form-label">交易币种</label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+              {['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','BNBUSDT','ADAUSDT','AVAXUSDT'].map(c => {
+                const checked = (settings.symbols ?? []).includes(c);
+                return (
+                  <label key={c} style={{
+                    display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', userSelect: 'none',
+                    padding: '5px 10px', borderRadius: 6, fontSize: 12,
+                    background: checked ? 'rgba(99,102,241,0.12)' : 'var(--bg-hover)',
+                    border: checked ? '1px solid rgba(99,102,241,0.35)' : '1px solid var(--border-light)',
+                    color: checked ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                    transition: 'all 0.1s',
+                  }}>
+                    <input type="checkbox" checked={checked} onChange={() => {
+                      const cur = settings.symbols ?? [];
+                      set('symbols', checked ? cur.filter(s => s !== c) : [...cur, c]);
+                    }} style={{ accentColor: 'var(--accent-blue)', width: 14, height: 14 }} />
+                    {c.replace('USDT', '')}
+                  </label>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
+              勾选即可启用对应币种的监控和交易。如需其他币种，请在下方手动输入：
+            </div>
             <input
               type="text"
               className="form-input form-input-mono"
-              placeholder="BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT"
-              value={(settings.symbols ?? []).join(', ')}
-              onChange={e => set('symbols', e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean))}
+              style={{ marginTop: 6 }}
+              placeholder="自定义币种（逗号分隔），如 BCHUSDT, LINKUSDT"
+              value={(settings.symbols ?? []).filter(s => !['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','BNBUSDT','ADAUSDT','AVAXUSDT'].includes(s)).join(', ')}
+              onChange={e => {
+                const preset = ['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','BNBUSDT','ADAUSDT','AVAXUSDT'].filter(c => (settings.symbols ?? []).includes(c));
+                const custom = e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean);
+                set('symbols', [...preset, ...custom]);
+              }}
             />
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>逗号分隔多个币种，将同时监控和交易</div>
           </div>
         </div>
 
