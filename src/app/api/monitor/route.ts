@@ -8,7 +8,8 @@ import { generateTradeCardImage, type ExitCardData } from '@/lib/trade-card';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const LAST_POS_PATH  = path.join(process.cwd(), 'config', 'last_positions.json');
-const EXIT_LOG_PATH  = path.join(process.cwd(), 'config', 'exit_notified.json'); // track notified exits
+const EXIT_LOG_PATH  = path.join(process.cwd(), 'config', 'exit_notified.json');
+const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json'); // track notified exits
 
 function readSettings(): Record<string, any> {
   try {
@@ -186,9 +187,32 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
           ? ((exitPrice - last.avgPrice) / last.avgPrice) * 100 * (isLong ? 1 : -1)
           : 0;
 
-        // Build exit card image
+        // 从 trade-snapshots.json 读取入场指标
+        let entryEma20 = 0, entryEma55 = 0, entryRsi = 0;
+        let entryMacdDif = 0, entryMacdDea = 0;
+        let snapInterval = settings.interval || '4h';
         try {
-          const snapInterval = settings.interval || '4h';
+          if (fs.existsSync(SNAPSHOTS_PATH)) {
+            const snapshots: any[] = JSON.parse(fs.readFileSync(SNAPSHOTS_PATH, 'utf-8'));
+            // 找最近的匹配快照（同币种、同方向），按时间倒序
+            const match = snapshots
+              .filter(s => s.symbol === last.symbol && s.side === side)
+              .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0];
+            if (match) {
+              entryEma20 = match.ema20 || 0;
+              entryEma55 = match.ema55 || 0;
+              entryRsi = match.rsi || 0;
+              entryMacdDif = match.macdDif || 0;
+              entryMacdDea = match.macdDea || 0;
+              if (match.interval) snapInterval = match.interval;
+            }
+          }
+        } catch (e) {
+          console.error('[Monitor Exit] Failed to read snapshots:', e);
+        }
+
+        // Build exit card image (same format as entry cards)
+        try {
           const exchange: Exchange = settings.exchange || 'bybit';
           const klines = await fetchKlines(exchange, last.symbol, snapInterval, { limit: 200 });
 
@@ -212,21 +236,21 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
               pnlPct,
               exitReason: exitType,
               environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
-              entryEma20: 0, entryEma55: 0, entryRsi: 0,
-              entryMacdDif: 0, entryMacdDea: 0,
+              entryEma20, entryEma55, entryRsi,
+              entryMacdDif, entryMacdDea,
               exitEma20: e20Arr[lastIdx],
               exitEma55: e55Arr[lastIdx],
               exitRsi: rsiArr[lastIdx],
               exitMacdDif: dif[lastIdx],
               exitMacdDea: dea[lastIdx],
-              grade: exitPnl >= 0 ? 'B' : 'C',
-              score: exitPnl >= 0 ? 75 : 45,
-              verdict: exitPnl >= 0 ? '策略性盈利' : '策略性亏损',
+              grade: exitPnl >= 0 ? 'A' : 'D',
+              score: exitPnl >= 0 ? 85 : 20,
+              verdict: exitPnl >= 0 ? '策略性盈利' : '错误亏损',
               verdictReason: `${exitType}自动平仓`,
             };
 
             const imageBuffer = await generateTradeCardImage(exitCard);
-            const caption = `📤 自动平仓 — ${last.symbol} ${side === 'LONG' ? '🟢 做多' : '🔴 做空'}\\n${exitPnl >= 0 ? '✅' : '❌'} ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
+            const caption = `📤 自动平仓 — ${last.symbol} ${side === 'LONG' ? '🟢 做多' : '🔴 做空'}\n${exitPnl >= 0 ? '✅' : '❌'} ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
             await sendTelegramPhoto(tgToken, tgChatId, imageBuffer, caption);
           } else {
             // Fallback to text if no klines
