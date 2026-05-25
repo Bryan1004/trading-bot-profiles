@@ -4,6 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fetchKlines, type Exchange } from '@/lib/klines';
 import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
+import { generateTradeCardImage, type ExitCardData } from '@/lib/trade-card';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const LAST_POS_PATH  = path.join(process.cwd(), 'config', 'last_positions.json');
@@ -57,6 +58,26 @@ async function sendTelegram(token: string, chatId: string, msg: string) {
     if (!data.ok) console.error('[TG Exit Error]', data.description);
   } catch (e) {
     console.error('[TG Exit Network Error]', e);
+  }
+}
+
+async function sendTelegramPhoto(token: string, chatId: string, imageBuffer: Buffer, caption?: string) {
+  try {
+    const formData = new FormData();
+    formData.append('chat_id', chatId);
+    formData.append('photo', new Blob([new Uint8Array(imageBuffer)], { type: 'image/png' }), 'exit-card.png');
+    if (caption) formData.append('caption', caption);
+
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: 'POST',
+      body: formData,
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json();
+    if (!data.ok) console.error('[TG Photo Error]', data.description);
+    else console.log('[TG] Exit photo sent OK');
+  } catch (e) {
+    console.error('[TG Photo Network Error]', e);
   }
 }
 
@@ -130,59 +151,111 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
   const notified = readExitNotified();
   const now = Date.now();
 
-  // Compare: find closed positions
-  for (const last of lastPositions) {
-    const stillOpen = currentPositions.find(p => p.symbol === last.symbol && p.size > 0);
-    if (stillOpen) continue; // still holding
+    // Compare: find closed positions
+    for (const last of lastPositions) {
+      const stillOpen = currentPositions.find(p => p.symbol === last.symbol && p.size > 0);
+      if (stillOpen) continue; // still holding
 
-    // Position was closed — check if we already notified
-    const notifyKey = `${last.symbol}_${last.side}_${last.size}`;
-    if (notified.has(notifyKey)) continue;
+      // Position was closed — check if we already notified
+      const notifyKey = `${last.symbol}_${last.side}_${last.size}`;
+      if (notified.has(notifyKey)) continue;
 
-    // Fetch closed PnL to get real data
-    try {
-      const endTs = now;
-      const startTs = now - 7 * 24 * 60 * 60 * 1000;
-      const closedRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', {
-        category: 'linear', symbol: last.symbol, limit: '10',
-        startTime: String(startTs), endTime: String(endTs),
-      });
+      // Fetch closed PnL to get real data
+      try {
+        const endTs = now;
+        const startTs = now - 7 * 24 * 60 * 60 * 1000;
+        const closedRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', {
+          category: 'linear', symbol: last.symbol, limit: '10',
+          startTime: String(startTs), endTime: String(endTs),
+        });
 
-      let exitPnl = 0;
-      let exitPrice = 0;
-      let exitType = '未知';
-      let exitTime = '';
+        let exitPnl = 0;
+        let exitPrice = 0;
+        let exitType = '未知';
 
-      if (closedRes.retCode === 0 && closedRes.result?.list?.length) {
-        const recent = closedRes.result.list[0]; // most recent
-        exitPnl = parseFloat(recent.closedPnl || '0');
-        exitPrice = parseFloat(recent.avgExitPrice || '0');
-        exitType = recent.orderType === 'Market' ? '市价(止损/TS)' : '限价(止盈)';
-        exitTime = new Date(parseInt(recent.updatedTime)).toISOString().slice(11, 19) + ' UTC';
+        if (closedRes.retCode === 0 && closedRes.result?.list?.length) {
+          const recent = closedRes.result.list[0]; // most recent
+          exitPnl = parseFloat(recent.closedPnl || '0');
+          exitPrice = parseFloat(recent.avgExitPrice || '0');
+          exitType = recent.orderType === 'Market' ? '止损/TS' : '部分止盈';
+        }
+
+        const isLong = last.side === 'Buy';
+        const side = isLong ? 'LONG' : 'SHORT';
+        const pnlPct = last.avgPrice > 0
+          ? ((exitPrice - last.avgPrice) / last.avgPrice) * 100 * (isLong ? 1 : -1)
+          : 0;
+
+        // Build exit card image
+        try {
+          const snapInterval = settings.interval || '4h';
+          const exchange: Exchange = settings.exchange || 'bybit';
+          const klines = await fetchKlines(exchange, last.symbol, snapInterval, { limit: 200 });
+
+          if (klines.length > 0) {
+            const closes = klines.map(k => k[4]);
+            const lastIdx = closes.length - 1;
+            const e20Arr = computeEMA(closes, 20);
+            const e55Arr = computeEMA(closes, 55);
+            const rsiArr = computeRSI(closes);
+            const { dif, dea } = computeMACD(closes);
+
+            const exitCard: ExitCardData = {
+              type: 'exit',
+              symbol: last.symbol,
+              interval: snapInterval,
+              side,
+              entryPrice: last.avgPrice,
+              exitPrice,
+              qty: last.size,
+              pnl: exitPnl,
+              pnlPct,
+              exitReason: exitType,
+              environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+              entryEma20: 0, entryEma55: 0, entryRsi: 0,
+              entryMacdDif: 0, entryMacdDea: 0,
+              exitEma20: e20Arr[lastIdx],
+              exitEma55: e55Arr[lastIdx],
+              exitRsi: rsiArr[lastIdx],
+              exitMacdDif: dif[lastIdx],
+              exitMacdDea: dea[lastIdx],
+              grade: exitPnl >= 0 ? 'B' : 'C',
+              score: exitPnl >= 0 ? 75 : 45,
+              verdict: exitPnl >= 0 ? '策略性盈利' : '策略性亏损',
+              verdictReason: `${exitType}自动平仓`,
+            };
+
+            const imageBuffer = await generateTradeCardImage(exitCard);
+            const caption = `📤 自动平仓 — ${last.symbol} ${side === 'LONG' ? '🟢 做多' : '🔴 做空'}\\n${exitPnl >= 0 ? '✅' : '❌'} ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`;
+            await sendTelegramPhoto(tgToken, tgChatId, imageBuffer, caption);
+          } else {
+            // Fallback to text if no klines
+            const pnlStr = `${exitPnl >= 0 ? '✅' : '❌'} ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT`;
+            const sideLabel = side === 'SHORT' ? '🟢 做空' : '🔴 做多';
+            await sendTelegram(tgToken, tgChatId,
+              `📤 *自动平仓通知*\\n\\n` +
+              `币种: ${last.symbol}\\n` +
+              `方向: ${sideLabel}\\n` +
+              `入场: $${last.avgPrice.toFixed(2)} → 出场: $${exitPrice.toFixed(2)}\\n` +
+              `类型: ${exitType}\\n` +
+              `盈亏: ${pnlStr}`
+            );
+          }
+        } catch (e: any) {
+          console.error(`[Monitor Exit Card] Failed for ${last.symbol}:`, e.message);
+          // Fallback text
+          const pnlStr = `${exitPnl >= 0 ? '✅' : '❌'} ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT`;
+          await sendTelegram(tgToken, tgChatId,
+            `📤 平仓 — ${last.symbol} | ${exitPnl >= 0 ? '✅' : '❌'} ${pnlStr}`
+          );
+        }
+
+        console.log(`[Monitor Exit] ${last.symbol} closed: ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT`);
+        notified.add(notifyKey);
+      } catch (e: any) {
+        console.error(`[Monitor Exit] Error fetching close for ${last.symbol}:`, e.message);
       }
-
-      const sideLabel = last.side === 'Sell' ? '🟢 做空' : '🔴 做多';
-      const pnlEmoji = exitPnl >= 0 ? '✅' : '❌';
-      const pnlStr = `${pnlEmoji} ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT`;
-
-      const msg =
-        `📤 *自动平仓通知*\\n\\n` +
-        `币种: ${last.symbol}\\n` +
-        `方向: ${sideLabel}\\n` +
-        `持仓均价: $${last.avgPrice.toFixed(2)}\\n` +
-        `出场价: $${exitPrice.toFixed(2)}\\n` +
-        `类型: ${exitType}\\n` +
-        `PnL: ${pnlStr}\\n` +
-        `时间: ${exitTime || '刚刚'}`;
-
-      await sendTelegram(tgToken, tgChatId, msg);
-      console.log(`[Monitor Exit] ${last.symbol} closed: ${pnlStr}`);
-
-      notified.add(notifyKey);
-    } catch (e: any) {
-      console.error(`[Monitor Exit] Error fetching close for ${last.symbol}:`, e.message);
     }
-  }
 
   // Update notified set
   saveExitNotified(notified);
