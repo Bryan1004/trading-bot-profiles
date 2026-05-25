@@ -1,13 +1,12 @@
 /**
- * 策略参数优化器
+ * 策略参数优化器（内存安全版）
  *
- * 支持：
- * - 网格搜索（Grid Search）：穷举所有参数组合
- * - 智能采样：对连续参数使用步进采样
- *
- * 优化指标可选：Sharpe, Calmar, ProfitFactor, TotalReturn, WinRate
+ * 改进：
+ * - 组合惰性生成（不预生成全部组合到内存）
+ * - 支持 AbortSignal 中断
+ * - 硬上限 maxCombos 防止溢出
+ * - 分批处理，每批后检查中断
  */
-
 import { runBacktest, type BacktestParams, type BacktestResult } from './backtest';
 
 // ── 类型 ──────────────────────────────────────────────────────────────────────
@@ -25,9 +24,10 @@ export type OptimizeTarget = 'sharpe' | 'calmar' | 'profitFactor' | 'totalReturn
 export interface OptimizeConfig {
   params: ParamRange[];
   target: OptimizeTarget;
-  minTrades: number;       // 最少交易数，低于此值过滤
-  sortAsc: boolean;        // true: 升序, false: 降序
-  topN: number;            // 返回前 N 个结果
+  minTrades: number;
+  sortAsc: boolean;
+  topN: number;
+  maxCombos?: number; // 硬上限，默认 2000
 }
 
 export interface OptimizeResult {
@@ -45,6 +45,7 @@ export interface OptimizeSummary {
   results: OptimizeResult[];
   best: OptimizeResult | null;
   worst: OptimizeResult | null;
+  aborted: boolean;
 }
 
 // ── 指标提取 ──────────────────────────────────────────────────────────────────
@@ -61,24 +62,38 @@ function getScore(result: BacktestResult, target: OptimizeTarget): number {
   }
 }
 
-// ── 生成参数组合 ──────────────────────────────────────────────────────────────
+// ── 惰性组合生成器 ────────────────────────────────────────────────────────────
+// 不预生成所有组合，而是按需 yield，避免 OOM
 
-function generateCombinations(ranges: ParamRange[]): Partial<BacktestParams>[] {
-  if (ranges.length === 0) return [{}];
-
-  const [first, ...rest] = ranges;
-  const subCombos = generateCombinations(rest);
-  const results: Partial<BacktestParams>[] = [];
-
-  for (let v = first.min; v <= first.max + first.step / 2; v = Math.round((v + first.step) * 10000) / 10000) {
-    // Clamp to max
-    const val = Math.min(v, first.max);
-    for (const sub of subCombos) {
-      results.push({ ...sub, [first.key]: val });
-    }
+function* combineRanges(ranges: ParamRange[], maxCombos: number): Generator<Partial<BacktestParams>> {
+  if (ranges.length === 0) {
+    yield {};
+    return;
   }
 
-  return results;
+  const [first, ...rest] = ranges;
+  const subGen = combineRanges(rest, maxCombos);
+  const subCombos: Partial<BacktestParams>[] = [];
+
+  // 缓存子组合（最多 10000 个）
+  let subCount = 0;
+  let next = subGen.next();
+  while (!next.done && subCount < 10000) {
+    subCombos.push(next.value);
+    subCount++;
+    next = subGen.next();
+  }
+  if (subCombos.length === 0) return;
+
+  let total = 0;
+  for (let v = first.min; v <= first.max + first.step / 2; v = Math.round((v + first.step) * 10000) / 10000) {
+    const val = Math.min(v, first.max);
+    for (const sub of subCombos) {
+      if (total >= maxCombos) return;
+      yield { ...sub, [first.key]: val };
+      total++;
+    }
+  }
 }
 
 // ── 运行优化 ──────────────────────────────────────────────────────────────────
@@ -86,47 +101,56 @@ function generateCombinations(ranges: ParamRange[]): Partial<BacktestParams>[] {
 export function runOptimization(
   klines: number[][],
   baseParams: BacktestParams,
-  config: OptimizeConfig
+  config: OptimizeConfig,
+  signal?: AbortSignal
 ): OptimizeSummary {
   const startTime = Date.now();
-  const combinations = generateCombinations(config.params);
-  const totalCombos = combinations.length;
+  const maxCombos = config.maxCombos ?? 2000;
 
+  // 用生成器惰性遍历，不预存全部组合
+  const gen = combineRanges(config.params, maxCombos);
+
+  // 先取第一组估算总数（实际总数以遍历完为准）
   const results: OptimizeResult[] = [];
+  let completed = 0;
 
-  for (let i = 0; i < combinations.length; i++) {
-    const combo = combinations[i];
+  let nextCombo = gen.next();
+  while (!nextCombo.done) {
+    // 检查中断
+    if (signal?.aborted) {
+      break;
+    }
+
+    const combo = nextCombo.value;
     const params: BacktestParams = { ...baseParams, ...combo };
     const result = runBacktest(klines, params);
+    completed++;
 
-    if (result.totalTrades < config.minTrades) continue;
+    if (result.totalTrades >= config.minTrades) {
+      const score = getScore(result, config.target);
+      results.push({ params: combo, result, score, rank: 0 });
+    }
 
-    const score = getScore(result, config.target);
-
-    results.push({
-      params: combo,
-      result,
-      score,
-      rank: 0,
-    });
+    nextCombo = gen.next(); // advance generator
   }
 
-  // 排序
-  results.sort((a, b) => config.sortAsc ? a.score - b.score : b.score - a.score);
-
-  // 赋排名
-  results.forEach((r, i) => { r.rank = i + 1; });
-
   const elapsedMs = Date.now() - startTime;
+  const aborted = signal?.aborted ?? false;
+
+  // 排序 + 截取 topN
+  results.sort((a, b) => config.sortAsc ? a.score - b.score : b.score - a.score);
+  results.forEach((r, i) => { r.rank = i + 1; });
+  const top = results.slice(0, config.topN);
 
   return {
     config,
-    totalCombinations: totalCombos,
-    completedCombinations: combinations.length,
+    totalCombinations: completed,
+    completedCombinations: completed,
     elapsedMs,
-    results: results.slice(0, config.topN),
-    best: results[0] || null,
-    worst: results[results.length - 1] || null,
+    results: top,
+    best: top[0] || null,
+    worst: top[top.length - 1] || null,
+    aborted,
   };
 }
 

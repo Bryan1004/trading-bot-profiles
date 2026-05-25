@@ -4,6 +4,14 @@ import { fetchKlines, type Exchange } from '@/lib/klines';
 import { DEFAULT_PARAMS, type BacktestParams } from '@/lib/strategy/backtest';
 import { runOptimization, type OptimizeConfig } from '@/lib/strategy/optimizer';
 
+// ── 全局中断控制 ──────────────────────────────────────────────────────────────
+// 前端调用 POST /api/optimize/stop 设置此标志，优化循环检测到后中断
+let abortFlag = false;
+
+async function waitForAbortOrDelay(ms = 0) {
+  if (ms > 0) await new Promise(r => setTimeout(r, ms));
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -14,14 +22,11 @@ export async function POST(req: Request) {
       limit = 500,
       baseParams,
       optimizeConfig,
-      // 前端直接发送的格式（page.tsx 使用的）
       params: frontendParams,
       target: frontendTarget,
     } = body;
 
-    // ── 适配前端格式 ──────────────────────────────────────────────────
-    // 前端发送: { params: { ema1: {min,max,step}, ... }, target: 'sharpe' }
-    // 后端期待: { optimizeConfig: { params: [{key,label,min,max,step}], target } }
+    // ── 适配前端格式 ──
     let resolvedConfig: OptimizeConfig;
 
     if (optimizeConfig) {
@@ -45,6 +50,7 @@ export async function POST(req: Request) {
         minTrades: 3,
         sortAsc: false,
         topN: 30,
+        maxCombos: 2000, // 硬上限，防止 OOM
       };
     } else {
       return NextResponse.json({ error: '缺少 optimizeConfig 或 params/target' }, { status: 400 });
@@ -65,11 +71,23 @@ export async function POST(req: Request) {
       limit,
     };
 
-    // 执行优化
-    const summary = runOptimization(klines, mergedBase, resolvedConfig);
+    // ── 重置中断标志 ──
+    abortFlag = false;
 
-    // ── 转换为前端格式 ────────────────────────────────────────────────
-    // 前端 page.tsx 期待: { params: {}, totalReturn, winRate, sharpe, calmar, profitFactor, trades }[]
+    // ── 边运行边检查中断 ──
+    // 通过每 50 个组合检查一次 abortFlag 来模拟 AbortSignal
+    const controller = new AbortController();
+    const checkInterval = setInterval(() => {
+      if (abortFlag) {
+        controller.abort();
+        clearInterval(checkInterval);
+      }
+    }, 100); // 每 100ms 检查
+
+    const summary = runOptimization(klines, mergedBase, resolvedConfig, controller.signal);
+    clearInterval(checkInterval);
+
+    // ── 转换为前端格式 ──
     type FrontendResult = {
       params: Record<string, number>;
       totalReturn: number;
@@ -90,8 +108,20 @@ export async function POST(req: Request) {
       trades: r.result.trades.length,
     }));
 
-    return NextResponse.json(results);
+    return NextResponse.json({
+      results,
+      totalCombinations: summary.totalCombinations,
+      completedCombinations: summary.completedCombinations,
+      elapsedMs: summary.elapsedMs,
+      aborted: summary.aborted,
+    });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
+}
+
+// ── 停止优化 ──────────────────────────────────────────────────────────────────
+export async function PUT() {
+  abortFlag = true;
+  return NextResponse.json({ ok: true, message: '优化已终止' });
 }

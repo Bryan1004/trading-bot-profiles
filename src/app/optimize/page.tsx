@@ -174,6 +174,9 @@ export default function OptimizePage() {
   const [results, setResults] = useState<OptimizeResult[] | null>(null);
   const [error, setError] = useState('');
   const [abortController, setAbortController] = useState<AbortController | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [aborted, setAborted] = useState(false);
+  const [running, setRunning] = useState(false);
 
   const togglePreset = (id: string) => {
     // 'all' is exclusive — selecting it clears others
@@ -208,8 +211,11 @@ export default function OptimizePage() {
     const controller = new AbortController();
     setAbortController(controller);
     setLoading(true);
+    setRunning(true);
     setError('');
     setResults(null);
+    setProgress(null);
+    setAborted(false);
 
     try {
       const res = await fetch('/api/optimize', {
@@ -230,15 +236,29 @@ export default function OptimizePage() {
         throw new Error(text || `请求失败 (${res.status})`);
       }
 
-      const data: OptimizeResult[] = await res.json();
-      setResults(data);
+      const data = await res.json();
+      // data = { results, totalCombinations, completedCombinations, elapsedMs, aborted }
+      setResults(data.results || []);
+      setProgress({ done: data.completedCombinations || 0, total: data.totalCombinations || 0 });
+      if (data.aborted) setAborted(true);
     } catch (e: unknown) {
       if (e instanceof DOMException && e.name === 'AbortError') return;
       setError(e instanceof Error ? e.message : '未知错误');
     } finally {
       setLoading(false);
+      setRunning(false);
       setAbortController(null);
     }
+  };
+
+  const stopOptimize = async () => {
+    try {
+      await fetch('/api/optimize', { method: 'PUT' });
+    } catch {}
+    if (abortController) abortController.abort();
+    setLoading(false);
+    setRunning(false);
+    setAborted(true);
   };
 
   const targetLabel = TARGET_LABELS[target];
@@ -322,9 +342,14 @@ export default function OptimizePage() {
               </div>
               <div style={{ marginTop: 6, fontSize: 11, color: 'var(--text-muted)', fontFamily: "'JetBrains Mono', monospace" }}>
                 共 {comboCount.toLocaleString()} 种组合
+                {comboCount > 2000 && (
+                  <span style={{ color: 'var(--accent-red)', marginLeft: 6 }}>
+                    🔴 超过 2000 种，将取前 2000 组合
+                  </span>
+                )}
                 {comboCount > 5000 && (
-                  <span style={{ color: 'var(--accent-yellow)', marginLeft: 6 }}>
-                    ⚠ 组合数较多，运行时间较长
+                  <span style={{ color: 'var(--accent-red)', marginLeft: 6 }}>
+                    ⚠ 建议减少参数范围，避免超时
                   </span>
                 )}
               </div>
@@ -341,18 +366,45 @@ export default function OptimizePage() {
             </select>
           </div>
 
-          <button
-            className="btn btn-primary"
-            style={{ width: '100%', justifyContent: 'center', marginTop: 4 }}
-            onClick={runOptimize}
-            disabled={!canRun}
-          >
-            {loading ? (
-              <><span className="spinner" /> 优化中...</>
-            ) : (
-              '▶ 开始优化'
+          <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+            <button
+              className="btn btn-primary"
+              style={{ flex: 1, justifyContent: 'center' }}
+              onClick={runOptimize}
+              disabled={!canRun || running}
+            >
+              {loading ? (
+                <><span className="spinner" /> 优化中...</>
+              ) : (
+                '▶ 开始优化'
+              )}
+            </button>
+            {running && (
+              <button
+                className="btn"
+                style={{
+                  flex: '0 0 auto', justifyContent: 'center',
+                  background: 'rgba(239,68,68,0.15)', color: 'var(--accent-red)',
+                  border: '1px solid rgba(239,68,68,0.3)',
+                }}
+                onClick={stopOptimize}
+              >
+                ⏹ 停止
+              </button>
             )}
-          </button>
+          </div>
+
+          {loading && progress && (
+            <div style={{ marginTop: 8, fontSize: 11, color: 'var(--text-muted)', textAlign: 'center' }}>
+              已测试 {progress.done.toLocaleString()} / {progress.total.toLocaleString()} 组合
+            </div>
+          )}
+
+          {aborted && (
+            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--accent-yellow)', padding: '6px 10px', background: 'rgba(234,179,8,0.1)', borderRadius: 6, border: '1px solid rgba(234,179,8,0.3)' }}>
+              ⏹ 优化已手动停止，显示已完成的 {results?.length || 0} 个结果
+            </div>
+          )}
 
           {error && (
             <div style={{ marginTop: 8, fontSize: 12, color: 'var(--accent-red)', padding: '6px 10px', background: 'var(--accent-red-dim)', borderRadius: 6 }}>
