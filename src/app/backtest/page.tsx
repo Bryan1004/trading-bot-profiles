@@ -5,7 +5,6 @@ import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/component
 
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
 
-import { fetchKlines, type Exchange } from '@/lib/klines';
 import { runBacktest, DEFAULT_PARAMS } from '@/lib/strategy/backtest';
 import type { BacktestParams, BacktestResult, TradeLog, BacktestChartData } from '@/lib/strategy/backtest';
 
@@ -31,10 +30,16 @@ export default function BacktestPage() {
   const run = async () => {
     setLoading(true); setError(''); setResult(null);
     try {
-      const opts: { limit: number; start?: number; end?: number } = { limit: p.limit };
-      if (p.startTime) { const ts = new Date(p.startTime).getTime(); if (!isNaN(ts)) opts.start = ts; }
-      if (p.endTime) { const ts = new Date(p.endTime).getTime(); if (!isNaN(ts)) opts.end = ts; }
-      const klines = await fetchKlines(exchange as Exchange, p.symbol, p.interval, opts);
+      // 通过服务端代理获取 K 线（避免浏览器端 CORS/超时问题）
+      const params = new URLSearchParams({
+        exchange, symbol: p.symbol, interval: p.interval, limit: String(p.limit)
+      });
+      if (p.startTime) { const ts = new Date(p.startTime).getTime(); if (!isNaN(ts)) params.set('start', String(ts)); }
+      if (p.endTime) { const ts = new Date(p.endTime).getTime(); if (!isNaN(ts)) params.set('end', String(ts)); }
+      const res = await fetch(`/api/klines?${params}`);
+      if (!res.ok) throw new Error(`K线获取失败: ${res.status}`);
+      const json = await res.json();
+      const klines = (json.klines as any[]).map((k: any) => [k.time, k.open, k.high, k.low, k.close, k.volume] as number[]);
       setResult(runBacktest(klines, p));
     } catch (e: unknown) { setError(e instanceof Error ? e.message : '未知错误'); }
     finally { setLoading(false); }

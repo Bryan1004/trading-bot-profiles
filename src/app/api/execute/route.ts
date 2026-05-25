@@ -140,9 +140,9 @@ export async function POST(req: Request) {
     const { apiKey, apiSecret, riskPct = 1, slPct = 2, tgToken, tgChatId } = settings;
     if (!apiKey || !apiSecret) return NextResponse.json({ error: 'No API Key' }, { status: 400 });
 
-    // ── 0. Server-side idempotency check (prevents double-exec from cloud + local) ──
+    // ── 0. Server-side idempotency check (per-symbol, prevents double-exec from cloud + local) ──
     const candleTs = body.candleTs as number; // Unix timestamp of the current candle
-    if (candleTs && settings.lastExecCandle === candleTs) {
+    if (candleTs && settings.lastExecCandle?.[symbol] === candleTs) {
       return NextResponse.json({ ignored: true, reason: `K线 ${candleTs} 本周期信号已执行，跳过重复下单` });
     }
 
@@ -271,6 +271,37 @@ export async function POST(req: Request) {
     const balRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
     const totalEquity = parseFloat(balRes.result?.list?.[0]?.totalEquity || '0');
     if (totalEquity <= 0) return NextResponse.json({ error: 'Insufficient balance' }, { status: 400 });
+
+    // ── 3.5 Total Risk Cap Check ──
+    const totalRiskCap = settings.totalRiskCap ?? 3;
+    if (totalRiskCap > 0) {
+      try {
+        // Get ALL open positions (no symbol filter) to calculate total used risk
+        const allPosRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear' });
+        if (allPosRes.retCode === 0) {
+          const allPositions = allPosRes.result?.list || [];
+          const openPositions = allPositions.filter((p: any) => parseFloat(p.size) > 0);
+
+          let totalPositionValue = 0;
+          for (const pos of openPositions) {
+            const size = Math.abs(parseFloat(pos.size));
+            const markPrice = parseFloat(pos.markPrice || '0');
+            totalPositionValue += size * markPrice;
+          }
+
+          const usedRiskPct = totalEquity > 0 ? (totalPositionValue / totalEquity) * 100 : 0;
+
+          console.log(`[RiskCap] totalEquity=${totalEquity.toFixed(2)}, totalPosValue=${totalPositionValue.toFixed(2)}, usedRisk=${usedRiskPct.toFixed(2)}%, cap=${totalRiskCap}%`);
+
+          if (usedRiskPct >= totalRiskCap) {
+            console.warn(`[RiskCap] 总风险已达上限 ${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%，跳过执行`);
+            return NextResponse.json({ rejected: true, reason: `总风险已达上限 (${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%)` });
+          }
+        }
+      } catch (e) {
+        console.error('[RiskCap] Failed to check total risk, proceeding anyway:', e);
+      }
+    }
 
     // 4. Calculate Risk & Qty
     const riskAmount = totalEquity * (riskPct / 100);
@@ -402,7 +433,8 @@ export async function POST(req: Request) {
     }
 
     // 7. Persist execution lock & Notify
-    writeSettings({ ...settings, lastExecCandle: candleTs || 0 });
+    const updatedLastExec = { ...(settings.lastExecCandle || {}), [symbol]: candleTs || 0 };
+    writeSettings({ ...settings, lastExecCandle: updatedLastExec });
 
     // 8. 获取指标数据（用于快照保存 + TG 通知图片）
     const snapInterval = intervalStr !== '未知' ? intervalStr : '4h';

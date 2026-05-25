@@ -16,6 +16,8 @@ interface Settings {
   tpQtyPct?: number;
   tsPct?: number;
   cooldownBars?: number;
+  symbols?: string[];
+  totalRiskCap?: number;
 }
 
 type ToastState = { msg: string; type: 'success' | 'error' } | null;
@@ -30,6 +32,8 @@ export default function SettingsPage() {
     tpQtyPct: 50,
     tsPct: 1,
     cooldownBars: 3,
+    symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'],
+    totalRiskCap: 3,
   });
   const [showKey, setShowKey] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
@@ -53,7 +57,7 @@ export default function SettingsPage() {
       .catch(() => {});
   }, []);
 
-  const set = (key: keyof Settings, val: string | number | boolean) =>
+  const set = (key: keyof Settings, val: string | number | boolean | string[]) =>
     setSettings(prev => ({ ...prev, [key]: val }));
 
   const showToast = (msg: string, type: 'success' | 'error') => {
@@ -254,6 +258,18 @@ export default function SettingsPage() {
             />
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>每次交易后等待 N 根 K 线再开新仓</div>
           </div>
+
+          <div className="form-group">
+            <label className="form-label">交易币种</label>
+            <input
+              type="text"
+              className="form-input form-input-mono"
+              placeholder="BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT"
+              value={(settings.symbols ?? []).join(', ')}
+              onChange={e => set('symbols', e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean))}
+            />
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>逗号分隔多个币种，将同时监控和交易</div>
+          </div>
         </div>
 
         {/* Risk Management */}
@@ -277,6 +293,20 @@ export default function SettingsPage() {
               onChange={e => set('riskPct', +e.target.value)}
             />
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>建议不超过账户资金 2%</div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">总风险上限 (%)</label>
+            <input
+              type="number"
+              className="form-input"
+              step="0.1"
+              min="0.5"
+              max="20"
+              value={settings.totalRiskCap ?? 3}
+              onChange={e => set('totalRiskCap', +e.target.value)}
+            />
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>所有币种总风险敞口上限，建议 3% ~ 5%</div>
           </div>
 
           <div className="form-group">

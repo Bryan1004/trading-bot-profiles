@@ -6,7 +6,6 @@ const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ss
 
 import { globalCache } from '@/lib/cache';
 import { computeEMA, computeRSI, computeMACD, isMACDGoldenCross, isMACDDeathCross } from '@/lib/indicators';
-import { fetchKlines, type Exchange } from '@/lib/klines';
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  策略（与回测完全一致）：
@@ -79,7 +78,8 @@ export default function HomePage() {
   const [loading, setLoading]       = useState(!globalCache.dashboardLoaded);
   const [data, setData]             = useState<IndicatorData | null>(globalCache.dashboardData || null);
   const [error, setError]           = useState('');
-  const [symbol]                    = useState('BTCUSDT');
+  const [symbol, setSymbol]         = useState('BTCUSDT');
+  const [symbols, setSymbols]       = useState<string[]>(['BTCUSDT']);
   const [balance, setBalance]         = useState<BalanceData | null>(globalCache.dashboardBalance || null);
   const [balanceError, setBalanceError]     = useState('');
   const [balanceLoading, setBalanceLoading] = useState(!globalCache.dashboardLoaded);
@@ -182,10 +182,20 @@ export default function HomePage() {
         globalCache.dashboardBotActive = activeState;
         globalCache.dashboardInterval = currentInterval;
         globalCache.dashboardExchange = currentExchange;
+
+        // Load multi-currency symbols
+        const syms = settingsInfo.symbols;
+        if (Array.isArray(syms) && syms.length > 0) {
+          setSymbols(syms);
+          globalCache.dashboardSymbols = syms;
+        }
       }
 
-      // 根据用户设置的交易所获取 K 线数据
-      const klines = await fetchKlines(currentExchange as Exchange, symbol, currentInterval, { limit: 500 });
+      // 通过服务端代理获取 K 线（避免浏览器端 CORS/超时问题）
+      const proxyRes = await fetch(`/api/klines?exchange=${encodeURIComponent(currentExchange)}&symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(currentInterval)}&limit=500`);
+      if (!proxyRes.ok) throw new Error(`K线获取失败: ${proxyRes.status}`);
+      const proxyJson = await proxyRes.json();
+      const klines = (proxyJson.klines as any[]).map((k: any) => [k.time, k.open, k.high, k.low, k.close, k.volume] as number[]);
 
       const ts: number[]     = klines.map((k: number[]) => Math.floor(k[0] / 1000));
       const opens: number[]  = klines.map((k: number[]) => k[1]);
@@ -418,7 +428,23 @@ export default function HomePage() {
         <div className="header-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
             <h2>主页</h2>
-            <p>策略：EMA20/55 多空排列 + MACD 状态确认 · {symbol} · {intervalTime.toUpperCase()}</p>
+            <p style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span>策略：EMA20/55 多空排列 + MACD 状态确认 ·</span>
+              <select
+                value={symbol}
+                onChange={e => setSymbol(e.target.value)}
+                style={{
+                  fontSize: 12, padding: '2px 6px', borderRadius: 4,
+                  border: '1px solid var(--border)', background: 'var(--bg-secondary)',
+                  color: 'var(--text-primary)', fontWeight: 600, cursor: 'pointer',
+                }}
+              >
+                {symbols.map(s => (
+                  <option key={s} value={s}>{s.replace('USDT', '')}</option>
+                ))}
+              </select>
+              <span>· {intervalTime.toUpperCase()}</span>
+            </p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             {loading && <span className="spinner" />}
@@ -564,7 +590,7 @@ export default function HomePage() {
       {/* ── 信号面板 ── */}
       <div className="section" style={{ marginBottom: 16 }}>
         <div className="card" style={{ padding: '16px 20px' }}>
-          <div className="signal-main" style={{ borderBottom: data ? '1px solid var(--border)' : 'none', paddingBottom: data ? 16 : 0, marginBottom: data ? 16 : 0 }}>
+          <div className="signal-main" style={{ borderBottom: data ? '1px solid var(--border)' : 'none', paddingBottom: data ? 16 : 8, marginBottom: data ? 16 : 8 }}>
             <span className="signal-icon">{signalIcon}</span>
             <div style={{ flex: 1 }}>
               <div className="signal-direction" style={{ color: signalColor }}>
@@ -578,7 +604,7 @@ export default function HomePage() {
               <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-primary)' }}>
                 {data ? `$${data.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '---'}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>BTC/USDT · {intervalTime.toUpperCase()}</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{symbol.replace('USDT', '')}/USDT · {intervalTime.toUpperCase()}</div>
             </div>
           </div>
 

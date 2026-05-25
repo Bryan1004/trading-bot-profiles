@@ -259,8 +259,12 @@ export default function PositionsPage() {
                   const pnlSign  = p.closedPnl > 0 ? '+' : '';
                   return (
                     <tr key={`${p.orderId}-${i}`}>
-                      <td style={{ color: 'var(--text-secondary)' }}>
-                        {new Date(p.updatedTime).toLocaleString('zh-CN', { hour12: false })}
+                      <td style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                        <div>{new Date(p.updatedTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })}</div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                          {new Date(p.updatedTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}
+                          <span style={{ fontSize: 9, marginLeft: 2 }}>+8</span>
+                        </div>
                       </td>
                       <td style={{ fontWeight: 600 }}>{p.symbol}</td>
                       <td style={{ color: isLong ? 'var(--accent-green)' : 'var(--accent-red)' }}>

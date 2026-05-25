@@ -22,15 +22,17 @@ export default function LogsPage() {
   const [trades, setTrades] = useState<Trade[]>(globalCache.logsTrades || []);
   const [loading, setLoading] = useState(!globalCache.logsLoaded);
   const [error, setError] = useState('');
-  const [symbol] = useState('BTCUSDT'); 
+  const [symbol, setSymbol] = useState(''); // '' means all symbols
+  const [symbols, setSymbols] = useState<string[]>([]);
   const [limit, setLimit] = useState(100);
   const [hasMore, setHasMore] = useState(false);
-  const [showFunding, setShowFunding] = useState(true); // default show funding
+  const [showFunding, setShowFunding] = useState(false); // default: hide funding fees
 
   const fetchLogs = useCallback(async (currentLimit: number) => {
     if (!globalCache.logsLoaded) setLoading(true);
     try {
-      const res = await fetch(`/api/trades?symbol=${symbol}&limit=${currentLimit}`);
+      const params = symbol ? `?symbol=${symbol}&limit=${currentLimit}` : `?limit=${currentLimit}`;
+      const res = await fetch(`/api/trades${params}`);
       const json = await res.json();
       if (json.error) {
         setError(json.error);
@@ -54,6 +56,21 @@ export default function LogsPage() {
 
   useEffect(() => {
     fetchLogs(limit);
+    // Load symbols list from cache or settings
+    if (globalCache.dashboardSymbols) {
+      setSymbols(globalCache.dashboardSymbols);
+    } else if (!globalCache.logsSettingsLoaded) {
+      fetch('/api/settings')
+        .then(r => r.json())
+        .then(data => {
+          if (Array.isArray(data.symbols) && data.symbols.length > 0) {
+            setSymbols(data.symbols);
+            globalCache.dashboardSymbols = data.symbols;
+          }
+          globalCache.logsSettingsLoaded = true;
+        })
+        .catch(() => {});
+    }
   }, [fetchLogs, limit]);
 
   const loadMore = () => {
@@ -79,7 +96,23 @@ export default function LogsPage() {
 
       <div className="card">
         <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-           <span>{symbol} 执行记录 (当前显示 {filteredTrades.length} 笔)</span>
+           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+             <select
+               value={symbol}
+               onChange={e => { setSymbol(e.target.value); setLimit(100); }}
+               style={{
+                 fontSize: 12, padding: '3px 8px', borderRadius: 4,
+                 border: '1px solid var(--border)', background: 'var(--bg-secondary)',
+                 color: 'var(--text-primary)', fontWeight: 600, cursor: 'pointer',
+               }}
+             >
+               <option value="">全部币种</option>
+               {symbols.map(s => (
+                 <option key={s} value={s}>{s.replace('USDT', '')}</option>
+               ))}
+             </select>
+             <span>{symbol || '全部'} 执行记录 (当前显示 {filteredTrades.length} 笔)</span>
+           </div>
            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer', userSelect: 'none' }}>
              <input type="checkbox" checked={showFunding} onChange={e => setShowFunding(e.target.checked)} style={{ accentColor: 'var(--accent-blue)' }} />
              <span>显示资金费用</span>
