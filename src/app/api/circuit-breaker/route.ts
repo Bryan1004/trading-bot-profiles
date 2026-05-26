@@ -57,6 +57,7 @@ const MAX_CONSECUTIVE_LOSS_DAYS = 3;
 const MAX_DAILY_LOSS_PCT = 5;
 const MAX_LEVERAGE = 3;
 const MAX_MONTH_LOSS_PCT = 5;
+const DEFAULT_BUFFER_PCT = 14.5;
 
 export async function GET() {
   try {
@@ -113,6 +114,14 @@ export async function GET() {
     // ── Drawdown ──
     const drawdownPct = peakEquity > 0 ? ((peakEquity - currentEquity) / peakEquity) * 100 : 0;
     const drawdownTriggered = drawdownPct >= MAX_DRAWDOWN_PCT;
+
+    // ── Drawdown Buffer (soft threshold for new-open blocking) ──
+    const bufferThreshold = settings.drawdownBufferPct ?? DEFAULT_BUFFER_PCT;
+    const bufferTriggered = drawdownPct >= bufferThreshold;
+    const bufferRemaining = Math.max(0, Math.round((bufferThreshold - drawdownPct) * 100) / 100);
+
+    // ── Has active positions? ──
+    const hasPositions = openPositions.length > 0;
 
     // ── Consecutive loss days ──
     const todayStartMs = new Date();
@@ -178,6 +187,12 @@ export async function GET() {
       drawdownPct: Math.round(drawdownPct * 100) / 100,
       drawdownTriggered,
       maxDrawdownPct: MAX_DRAWDOWN_PCT,
+      // ── Buffer fields ──
+      drawdownBufferPct: bufferThreshold,
+      drawdownBufferTriggered: bufferTriggered,
+      drawdownBufferRemaining: bufferRemaining,
+      hasPositions,
+      // ── ──
       consecutiveLossDays,
       consecutiveLossTriggered,
       maxConsecutiveLossDays: MAX_CONSECUTIVE_LOSS_DAYS,

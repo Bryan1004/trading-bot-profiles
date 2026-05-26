@@ -214,7 +214,7 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
         // Build exit card image (same format as entry cards)
         try {
           const exchange: Exchange = settings.exchange || 'bybit';
-          const klines = await fetchKlines(exchange, last.symbol, snapInterval, { limit: 200 });
+          const klines = await fetchKlines(exchange, last.symbol, snapInterval, { limit: 500 });
 
           if (klines.length > 0) {
             const closes = klines.map(k => k[4]);

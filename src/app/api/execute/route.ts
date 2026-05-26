@@ -99,6 +99,7 @@ const CB_MAX_CONSECUTIVE_LOSS = 3;
 const CB_MAX_DAILY_LOSS = 5;
 const CB_MAX_LEVERAGE = 3;
 const CB_MAX_MONTH_LOSS = 5;
+const DEFAULT_DRAWDOWN_BUFFER = 14.5;
 
 async function checkCircuitBreaker(settings: Record<string, any>): Promise<{ triggered: boolean; reason: string }> {
   try {
@@ -226,7 +227,28 @@ export async function POST(req: Request) {
       if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `🔥 TradingBot 熔断触发! 跳过信号执行。\\n原因: ${cb.reason}`);
       return NextResponse.json({ rejected: true, reason: `熔断已触发: ${cb.reason}`, circuitBreaker: true });
     }
-    // ──────────────────────────────
+    // ── 0.6 Drawdown Buffer Check (soft — block new opens only) ──
+    try {
+      const bufferPct = settings.drawdownBufferPct ?? DEFAULT_DRAWDOWN_BUFFER;
+      if (bufferPct > 0) {
+        const peakEq = settings.peakEquity as number || 0;
+        if (peakEq > 0) {
+          // Fetch current equity for buffer check
+          const bufBal = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+          const currentEq = parseFloat(bufBal.result?.list?.[0]?.totalEquity || '0');
+          const currentDD = peakEq > 0 ? ((peakEq - currentEq) / peakEq) * 100 : 0;
+          if (currentDD >= bufferPct) {
+            const msg = `回撤 ${currentDD.toFixed(2)}% 达到缓冲线 ${bufferPct}%，禁止开新仓 (剩 ${Math.max(0, (bufferPct - currentDD)).toFixed(2)}% 至硬熔断)`;
+            console.warn(`[DrawdownBuffer] ${msg}`);
+            if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `⚠️ 回撤缓冲拦截! ${msg}`);
+            return NextResponse.json({ rejected: true, reason: msg, bufferTriggered: true });
+          }
+        }
+      }
+    } catch (e) {
+      console.error('[DrawdownBuffer] Check failed, proceeding:', e);
+    }
+    // ──────────────────────────────────────────────────────────────────────────
 
     // 2. Check current position & Handle Reversals
     const posRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear', symbol });
@@ -264,7 +286,7 @@ export async function POST(req: Request) {
             const actualClosePrice = parseFloat(closeRes.result?.avgPrice) || price;
             const snapInterval = intervalStr !== '未知' ? intervalStr : '4h';
             const exchange: Exchange = settings.exchange || 'bybit';
-            const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 200 });
+            const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 500 });
             const avgEntryPrice = parseFloat(openPos.avgPrice || '0');
             const closedPnl = parseFloat(openPos.unrealisedPnl || '0');
             const posQty = parseFloat(openPos.size || '0');
@@ -516,7 +538,7 @@ export async function POST(req: Request) {
     let entryGrade = 'N/A';
 
     try {
-      const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 200 });
+      const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 500 });
       if (klines.length > 0) {
         const closes: number[] = klines.map(k => k[4]);
         const last = closes.length - 1;

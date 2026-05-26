@@ -627,6 +627,27 @@ export default function HomePage() {
             </div>
           ) : (
             <>
+              {/* ⚠️ 缓冲警告横幅（仅在缓冲线接近时显示） */}
+              {circuitBreaker.drawdownBufferTriggered && (
+                <div style={{
+                  display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', marginBottom: 12,
+                  background: 'rgba(234,179,8,0.15)', borderRadius: 8,
+                  border: '1px solid rgba(234,179,8,0.3)',
+                }}>
+                  <span style={{ fontSize: 18 }}>⚠️</span>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#eab308' }}>
+                      回撤缓冲 — 禁止开新仓
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                      回撤 {circuitBreaker.drawdownPct.toFixed(2)}% 已达到缓冲线 {circuitBreaker.drawdownBufferPct}%
+                      {circuitBreaker.hasPositions
+                        ? `，现有持仓不受影响`
+                        : `，距硬熔断还剩 ${circuitBreaker.drawdownBufferRemaining.toFixed(2)}%`}
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="card-header" style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 12 }}>
                 🛡️ 熔断保护
               </div>
@@ -634,16 +655,30 @@ export default function HomePage() {
                 {/* 回撤 */}
                 <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>🛡️ 回撤</div>
-                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.drawdownTriggered ? 'var(--accent-red)' : 'var(--text-primary)' }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.drawdownTriggered ? 'var(--accent-red)' : (circuitBreaker.drawdownBufferTriggered ? '#eab308' : 'var(--text-primary)') }}>
                     {circuitBreaker.drawdownPct.toFixed(2)}% / {circuitBreaker.maxDrawdownPct}%
                   </div>
-                  <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
+                  <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden', position: 'relative' }}>
                     <div style={{
                       height: '100%', borderRadius: 2,
                       width: `${Math.min(100, (circuitBreaker.drawdownPct / circuitBreaker.maxDrawdownPct) * 100)}%`,
-                      background: circuitBreaker.drawdownTriggered ? 'var(--accent-red)' : 'var(--accent-green)',
+                      background: circuitBreaker.drawdownTriggered ? 'var(--accent-red)' : (circuitBreaker.drawdownBufferTriggered ? '#eab308' : 'var(--accent-green)'),
                       transition: 'width 0.3s',
                     }} />
+                  </div>
+                  {/* 缓冲指示线 */}
+                  <div style={{ marginTop: 2, height: 3, borderRadius: 2, background: 'var(--border)', overflow: 'hidden', position: 'relative' }}>
+                    <div style={{ position: 'absolute', top: 0, left: `${(circuitBreaker.drawdownBufferPct / circuitBreaker.maxDrawdownPct) * 100}%`, width: 2, height: '100%', background: '#eab308', borderRadius: 1 }} />
+                    <div style={{
+                      height: '100%', borderRadius: 2,
+                      width: `${Math.min(100, (circuitBreaker.drawdownPct / circuitBreaker.drawdownBufferPct) * 100)}%`,
+                      background: circuitBreaker.drawdownBufferTriggered ? '#eab308' : 'rgba(234,179,8,0.3)',
+                      transition: 'width 0.3s',
+                    }} />
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>
+                    <span>缓冲 {circuitBreaker.drawdownBufferPct}%</span>
+                    <span>熔断 {circuitBreaker.maxDrawdownPct}%</span>
                   </div>
                 </div>
                 {/* 连续亏损 */}

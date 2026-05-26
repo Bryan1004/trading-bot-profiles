@@ -20,6 +20,7 @@ interface Settings {
   totalRiskCap?: number;
   circuitBreakerEnabled?: boolean;
   maxDrawdownPct?: number;
+  drawdownBufferPct?: number;
   maxConsecutiveLossDays?: number;
   maxDailyLossPct?: number;
   maxLeverage?: number;
@@ -42,6 +43,7 @@ export default function SettingsPage() {
     totalRiskCap: 3,
     circuitBreakerEnabled: true,
     maxDrawdownPct: 15,
+    drawdownBufferPct: 14.5,
     maxConsecutiveLossDays: 3,
     maxDailyLossPct: 5,
     maxLeverage: 3,
@@ -441,6 +443,21 @@ export default function SettingsPage() {
                 onChange={e => set('maxDrawdownPct', +e.target.value)}
               />
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>从权益峰值回撤超过此比例时触发</div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">回撤缓冲线 (%)</label>
+              <input
+                type="number"
+                className="form-input"
+                step="0.1"
+                min="1"
+                max="50"
+                value={settings.drawdownBufferPct ?? 14.5}
+                onChange={e => set('drawdownBufferPct', +e.target.value)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                回撤达到此线时：<strong>禁止新开仓</strong>（持有持仓不受影响）。应低于硬熔断值，留安全余量。
+              </div>
             </div>
             <div className="form-group">
               <label className="form-label">最大连续亏损天数</label>
