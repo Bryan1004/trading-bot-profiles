@@ -1,0 +1,4 @@
+2026-05-15 10:03:35,746 INFO hermes_cli.plugins: Plugin 'openai' registered image_gen provider: openai
+2026-05-15 10:03:35,746 INFO hermes_cli.plugins: Plugin 'openai-codex' registered image_gen provider: openai-codex
+2026-05-15 10:03:35,747 INFO hermes_cli.plugins: Plugin 'xai' registered image_gen provider: xai
+2026-05-15 10:03:35,960 INFO hermes_cli.plugins: Plugin discovery complete: 9 found, 6 enabled
