@@ -1,0 +1,6 @@
+# Ignore Hermes system skills (not profile-specific)
+*/skills/
+# Ignore large binary/log artifacts
+*.log
+*.pyc
+__pycache__/

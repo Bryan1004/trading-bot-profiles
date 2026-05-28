@@ -1,0 +1,22 @@
+{
+  "explained_concepts": [
+    {"name": "持仓集中度 (Position Concentration)", "date_explained": "2026-05-20", "example_used": "BTCUSDT 148.4% 集中度 — 名义敞口 12,236.23 USDT vs 权益 8,244.83 USDT"},
+    {"name": "滑点 (Slippage)", "date_explained": "2026-05-20", "example_used": "市价单平均滑点 1.09% / 总滑点成本 193.68 USDT / 超过总盈亏 +105.04 USDT"},
+    {"name": "最大回撤 (Max Drawdown)", "date_explained": "2026-05-20", "example_used": "最大回撤 17.77% / 初始权益 10,027.12 → 当前 8,244.83 / 回测仅 2.3%"},
+    {"name": "夏普比率 (Sharpe Ratio)", "date_explained": "2026-05-21", "example_used": "日回报序列 / 无风险回报率 / 波动率调整后收益"},
+    {"name": "盈亏比/利润因子 (Profit Factor)", "date_explained": "2026-05-21", "example_used": "总盈利 / 总亏损比率"},
+    {"name": "胜率 (Win Rate)", "date_explained": "2026-05-21", "example_used": "盈利交易数 / 总交易数"},
+    {"name": "Alpha/Beta", "date_explained": "2026-05-22", "example_used": "超额收益 vs 基准收益 / 市场相关性"},
+    {"name": "归因分析 (Attribution)", "date_explained": "2026-05-22", "example_used": "策略收益分解 / 市场制度 vs 策略优化"},
+    {"name": "交易成本分析 (TCA)", "date_explained": "2026-05-22", "example_used": "Maker/Taker 费率 / 执行滑点 / 费用比率 0.048%"},
+    {"name": "在险价值 (VaR)", "date_explained": "2026-05-23", "example_used": "日度PnL分布 / 最大亏损日 -225.46 USDT"},
+    {"name": "盈亏比与期望值 (Payoff Ratio & Expectancy)", "date_explained": "2026-05-23", "example_used": "平均盈利/平均亏损 = 0.89 / 每笔交易期望值"},
+    {"name": "恢复因子 (Recovery Factor)", "date_explained": "2026-05-23", "example_used": "总PnL / 最大回撤 / 从低点反弹幅度"},
+    {"name": "过拟合 (Overfitting)", "date_explained": "2026-05-24", "example_used": "策略在优化后历史回测表现优异但实盘不佳"},
+    {"name": "策略衰减 (Strategy Decay)", "date_explained": "2026-05-24", "example_used": "策略有效性随市场制度变化而降低"},
+    {"name": "样本外验证 (Out-of-Sample / OOS Validation)", "date_explained": "2026-05-25", "example_used": "5月17日后5笔交易 +482.07 USDT 需10+笔样本外数据确认 / 7日100%胜率在小样本下不可靠"},
+    {"name": "盈亏平衡胜率 (Breakeven Win Rate)", "date_explained": "2026-05-25", "example_used": "平均亏损 -136.66 > 平均盈利 +121.91 → 需52.9%胜率才能保本"}
+  ],
+  "current_progress": "已覆盖基础、进阶、中级共16个概念。今日新增：样本外验证（OOS Validation）、盈亏平衡胜率（Breakeven Win Rate）。下次推荐讲解：滚动验证（Walk-Forward Analysis）、信息比率（Information Ratio）、卡玛比率（Calmar Ratio）",
+  "last_updated": "2026-05-25"
+}

@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>量化交易团队 · 工作流架构图</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #020617; color: #e2e8f0; font-family: 'JetBrains Mono', monospace; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 40px 20px; }
+  .container { max-width: 1200px; width: 100%; }
+  header { text-align: center; margin-bottom: 32px; display: flex; align-items: center; justify-content: center; gap: 16px; }
+  header h1 { font-size: 24px; font-weight: 700; color: #f1f5f9; letter-spacing: 1px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .dot.green { background: #34d399; box-shadow: 0 0 8px #34d399; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  .subtitle { text-align: center; color: #64748b; font-size: 13px; margin-bottom: 30px; letter-spacing: 0.5px; }
+  .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 24px; margin-bottom: 24px; }
+  .card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+  .card-dot { width: 8px; height: 8px; border-radius: 50%; }
+  .card-dot.cyan { background: #22d3ee; }
+  .card-dot.emerald { background: #34d399; }
+  .card-dot.violet { background: #a78bfa; }
+  .card-dot.amber { background: #fbbf24; }
+  .card-dot.rose { background: #fb7185; }
+  .card h3 { font-size: 14px; font-weight: 600; color: #e2e8f0; }
+  .card ul { list-style: none; padding: 0; }
+  .card ul li { color: #94a3b8; font-size: 12px; line-height: 1.8; padding-left: 12px; position: relative; }
+  .card ul li::before { content: '›'; position: absolute; left: 0; color: #475569; }
+  svg { width: 100%; height: auto; display: block; border-radius: 8px; }
+  .legend-grid { display: flex; flex-wrap: wrap; gap: 16px; margin: 16px 0; }
+  .legend-item { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #94a3b8; }
+  .legend-swatch { width: 14px; height: 14px; border-radius: 3px; border: 1.5px solid; }
+  footer { text-align: center; color: #334155; font-size: 10px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <span class="dot green"></span>
+    <h1>📊 量化交易团队 · 角色谱系与工作流</h1>
+  </header>
+  <div class="subtitle">节奏解耦 | 每日监控 vs 双周优化 | Bybit DEMO · 12:00 CST</div>
+
+  <!-- === ROLES OVERVIEW === -->
+  <div class="card">
+    <div class="card-header">
+      <div class="card-dot cyan"></div>
+      <h3>🏛️ 11 个团队角色总览</h3>
+    </div>
+    <div class="legend-grid">
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(8,51,68,.6);border-color:#22d3ee"></span> Data Engineer</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(6,78,59,.6);border-color:#34d399"></span> Quant Researcher</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(6,78,59,.6);border-color:#34d399"></span> Backtesting Specialist</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(251,146,60,.3);border-color:#fb923c"></span> Risk Manager</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(251,146,60,.3);border-color:#fb923c"></span> Execution Specialist</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(251,146,60,.3);border-color:#fb923c"></span> Performance Analyst</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(76,29,149,.5);border-color:#a78bfa"></span> Frontend UI Architect</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(76,29,149,.5);border-color:#a78bfa"></span> QA/UX Tester</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(30,41,59,.6);border-color:#94a3b8"></span> DevOps / Report Specialist</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(136,19,55,.5);border-color:#fb7185"></span> Quant Tutor</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:rgba(120,53,15,.4);border-color:#fbbf24"></span> System / Product Architect</div>
+    </div>
+  </div>
+
+  <!-- === MODE A: DAILY MONITORING === -->
+  <div class="card" style="border-color:#22d3ee55">
+    <div class="card-header">
+      <div class="card-dot cyan"></div>
+      <h3>📋 模式 A — 每日监控 <span style="color:#64748b;font-size:11px;font-weight:400">（除 1 日/15 日外的每一天）</span></h3>
+    </div>
+    <svg viewBox="0 0 1100 900" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+          <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+        </pattern>
+        <marker id="arrowCyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#22d3ee"/>
+        </marker>
+        <marker id="arrowSlate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+        </marker>
+        <marker id="arrowRose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#fb7185"/>
+        </marker>
+        <marker id="arrowAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24"/>
+        </marker>
+      </defs>
+      <rect width="1100" height="900" fill="url(#grid)" />
+
+      <!-- Data Source Box -->
+      <rect x="400" y="20" width="300" height="50" rx="8" fill="rgba(30,41,59,.7)" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="550" y="49" text-anchor="middle" fill="#94a3b8" font-size="12" font-weight="600">Bybit DEMO 数据注入 (bybit_data_fetcher.py)</text>
+
+      <!-- Arrow: Data Source → Phase 0 -->
+      <line x1="550" y1="70" x2="550" y2="95" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrowSlate)"/>
+
+      <!-- Phase 0: Data Engineer (Serial) -->
+      <rect x="350" y="100" width="400" height="60" rx="8" fill="rgba(8,51,68,.6)" stroke="#22d3ee" stroke-width="1.5"/>
+      <text x="550" y="127" text-anchor="middle" fill="#22d3ee" font-size="13" font-weight="600">Phase 0 · Data Engineer（数据工程师）</text>
+      <text x="550" y="146" text-anchor="middle" fill="#64748b" font-size="10">K线完整度/新鲜度/跨币种一致性/来源标注</text>
+      <text x="350" y="140" fill="#475569" font-size="9">串行</text>
+
+      <!-- Arrow: Phase 0 → Phase 1 -->
+      <line x1="550" y1="160" x2="550" y2="195" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#arrowCyan)"/>
+
+      <!-- Phase 1a/1b/1c: Parallel -->
+      <rect x="100" y="200" width="250" height="70" rx="8" fill="rgba(251,146,60,.25)" stroke="#fb923c" stroke-width="1.5"/>
+      <text x="225" y="227" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="600">Phase 1a · Risk Manager（风控）</text>
+      <text x="225" y="246" text-anchor="middle" fill="#64748b" font-size="10">浮亏/杠杆/熔断/RSI背离监控</text>
+
+      <rect x="425" y="200" width="250" height="70" rx="8" fill="rgba(251,146,60,.25)" stroke="#fb923c" stroke-width="1.5"/>
+      <text x="550" y="227" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="600">Phase 1b · Execution Specialist（执行）</text>
+      <text x="550" y="246" text-anchor="middle" fill="#64748b" font-size="10">滑点分析/订单延迟/交易所健康度</text>
+
+      <rect x="750" y="200" width="250" height="70" rx="8" fill="rgba(251,146,60,.25)" stroke="#fb923c" stroke-width="1.5"/>
+      <text x="875" y="227" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="600">Phase 1c · Performance Analyst（绩效）</text>
+      <text x="875" y="246" text-anchor="middle" fill="#64748b" font-size="10">归因分析/夏普比/策略衰减/连败</text>
+
+      <text x="95" y="220" fill="#475569" font-size="9">并⾏</text>
+
+      <!-- Arrow: Parallel → Phase 2 -->
+      <line x1="225" y1="270" x2="550" y2="295" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrowAmber)"/>
+      <line x1="550" y1="270" x2="550" y2="295" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrowAmber)"/>
+      <line x1="875" y1="270" x2="550" y2="295" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrowAmber)"/>
+
+      <!-- Phase 2: DevOps Report -->
+      <rect x="350" y="300" width="400" height="60" rx="8" fill="rgba(30,41,59,.6)" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="550" y="327" text-anchor="middle" fill="#94a3b8" font-size="13" font-weight="600">Phase 2 · DevOps（汇总报告）</text>
+      <text x="550" y="346" text-anchor="middle" fill="#64748b" font-size="10">汇总 4 份摘要 → daily_report.md + Daily_Report.docx</text>
+
+      <!-- Arrow: DevOps → Phase 3 -->
+      <line x1="550" y1="360" x2="550" y2="395" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrowSlate)"/>
+
+      <!-- Phase 3: Quant Tutor -->
+      <rect x="350" y="400" width="400" height="60" rx="8" fill="rgba(136,19,55,.5)" stroke="#fb7185" stroke-width="1.5"/>
+      <text x="550" y="427" text-anchor="middle" fill="#fb7185" font-size="13" font-weight="600">Phase 3 · Quant Tutor（量化导师）</text>
+      <text x="550" y="446" text-anchor="middle" fill="#64748b" font-size="10">追加中文概念讲解 → 更新 concepts_explained.json</text>
+
+      <!-- Arrow: Tutor → Architect -->
+      <line x1="550" y1="460" x2="550" y2="495" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arrowRose)"/>
+
+      <!-- Phase 4: System Architect -->
+      <rect x="350" y="500" width="400" height="60" rx="8" fill="rgba(120,53,15,.4)" stroke="#fbbf24" stroke-width="1.5"/>
+      <text x="550" y="527" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="600">Phase 4 · System Architect（架构师审阅）</text>
+      <text x="550" y="546" text-anchor="middle" fill="#64748b" font-size="10">策略审阅/压力评级/是否触发优化模式</text>
+
+      <!-- Arrow: Architect → Phase 4.5 -->
+      <line x1="550" y1="560" x2="550" y2="595" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrowAmber)"/>
+
+      <!-- Phase 4.5: DOCX Regeneration -->
+      <rect x="300" y="600" width="500" height="60" rx="8" fill="rgba(6,78,59,.4)" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4,3"/>
+      <text x="550" y="627" text-anchor="middle" fill="#34d399" font-size="12" font-weight="600">Phase 4.5 · DOCX 再生成 + MEDIA 输送</text>
+      <text x="550" y="646" text-anchor="middle" fill="#64748b" font-size="10">重新运行 gen_docx_report.py → 输出附带 MEDIA: 路径 → Telegram</text>
+
+      <!-- Output -->
+      <line x1="550" y1="660" x2="550" y2="695" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrowCyan)"/>
+      <rect x="320" y="700" width="460" height="50" rx="10" fill="rgba(8,51,68,.5)" stroke="#22d3ee" stroke-width="2"/>
+      <text x="550" y="720" text-anchor="middle" fill="#22d3ee" font-size="12" font-weight="600">📤 Telegram 输送</text>
+      <text x="550" y="738" text-anchor="middle" fill="#64748b" font-size="9">文字报告概要 + MEDIA:Daily_Report_Y-m-d.docx</text>
+
+      <!-- Data Store boxes -->
+      <rect x="60" y="620" width="180" height="45" rx="6" fill="rgba(76,29,149,.4)" stroke="#a78bfa" stroke-width="1"/>
+      <text x="150" y="640" text-anchor="middle" fill="#a78bfa" font-size="10" font-weight="600">strategy_history.json</text>
+      <text x="150" y="655" text-anchor="middle" fill="#64748b" font-size="8">累计绩效追踪</text>
+
+      <rect x="60" y="680" width="180" height="45" rx="6" fill="rgba(76,29,149,.4)" stroke="#a78bfa" stroke-width="1"/>
+      <text x="150" y="700" text-anchor="middle" fill="#a78bfa" font-size="10" font-weight="600">concepts_explained.json</text>
+      <text x="150" y="715" text-anchor="middle" fill="#64748b" font-size="8">已讲解概念追踪</text>
+
+      <rect x="60" y="740" width="180" height="45" rx="6" fill="rgba(76,29,149,.4)" stroke="#a78bfa" stroke-width="1"/>
+      <text x="150" y="760" text-anchor="middle" fill="#a78bfa" font-size="10" font-weight="600">corrections.json</text>
+      <text x="150" y="775" text-anchor="middle" fill="#64748b" font-size="8">历史分析错误标注</text>
+
+      <!-- Corrections feed -->
+      <line x1="240" y1="762" x2="350" y2="530" stroke="#a78bfa" stroke-width="1" stroke-dasharray="3,3" marker-end="url(#arrowSlate)"/>
+
+      <!-- Pipeline time -->
+      <text x="550" y="780" text-anchor="middle" fill="#334155" font-size="9">Pipeline 总耗时 ~3~5 分钟 | 基于 2026-05-28 实际执行数据</text>
+    </svg>
+  </div>
+
+  <!-- === MODE B: BI-WEEKLY OPTIMIZATION === -->
+  <div class="card" style="border-color:#fbbf2455">
+    <div class="card-header">
+      <div class="card-dot amber"></div>
+      <h3>📋 模式 B — 双周优化 <span style="color:#64748b;font-size:11px;font-weight:400">（每月 1 日 / 15 日 12:00 CST）</span></h3>
+    </div>
+    <svg viewBox="0 0 1100 1080" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="grid2" width="40" height="40" patternUnits="userSpaceOnUse">
+          <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+        </pattern>
+        <marker id="arrow2Cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#22d3ee"/>
+        </marker>
+        <marker id="arrow2Slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+        </marker>
+        <marker id="arrow2Green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#34d399"/>
+        </marker>
+        <marker id="arrow2Rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#fb7185"/>
+        </marker>
+        <marker id="arrow2Amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24"/>
+        </marker>
+      </defs>
+      <rect width="1100" height="1080" fill="url(#grid2)" />
+
+      <!-- Context Injection -->
+      <rect x="50" y="20" width="240" height="55" rx="8" fill="rgba(8,51,68,.5)" stroke="#22d3ee" stroke-width="1" stroke-dasharray="4,3"/>
+      <text x="170" y="44" text-anchor="middle" fill="#22d3ee" font-size="10" font-weight="600">📥 监控积累注入</text>
+      <text x="170" y="60" text-anchor="middle" fill="#64748b" font-size="9">collect_monitoring_context(14d)</text>
+
+      <!-- Data Engineer -->
+      <rect x="680" y="20" width="300" height="55" rx="8" fill="rgba(8,51,68,.6)" stroke="#22d3ee" stroke-width="1.5"/>
+      <text x="830" y="44" text-anchor="middle" fill="#22d3ee" font-size="12" font-weight="600">Phase 0 · Data Engineer</text>
+      <text x="830" y="60" text-anchor="middle" fill="#64748b" font-size="10">数据质量检查 + corrections.json</text>
+
+      <line x1="830" y1="75" x2="830" y2="100" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#arrow2Cyan)"/>
+
+      <!-- Quant Researcher -->
+      <rect x="680" y="105" width="300" height="65" rx="8" fill="rgba(6,78,59,.6)" stroke="#34d399" stroke-width="1.5"/>
+      <text x="830" y="130" text-anchor="middle" fill="#34d399" font-size="12" font-weight="600">Phase 1 · Quant Researcher</text>
+      <text x="830" y="148" text-anchor="middle" fill="#64748b" font-size="10">策略研究 → 写 SDD（Strategy Definition Doc）</text>
+      <text x="830" y="162" text-anchor="middle" fill="#475569" font-size="9">参考 14 天监控历史 + corrections</text>
+
+      <line x1="830" y1="170" x2="830" y2="195" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow2Green)"/>
+
+      <!-- Backtesting -->
+      <rect x="680" y="200" width="300" height="65" rx="8" fill="rgba(6,78,59,.6)" stroke="#34d399" stroke-width="1.5"/>
+      <text x="830" y="225" text-anchor="middle" fill="#34d399" font-size="12" font-weight="600">Phase 2 · Backtesting Specialist</text>
+      <text x="830" y="243" text-anchor="middle" fill="#64748b" font-size="10">SDD → 回测验证 + 参数寻优 + 样本外测试</text>
+      <text x="830" y="257" text-anchor="middle" fill="#475569" font-size="9">生成器中限 maxCombos=2000 防OOM</text>
+
+      <line x1="830" y1="265" x2="830" y2="300" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow2Green)"/>
+
+      <!-- Parallel: Risk + Execution + Performance -->
+      <rect x="50" y="310" width="300" height="70" rx="8" fill="rgba(251,146,60,.25)" stroke="#fb923c" stroke-width="1.5"/>
+      <text x="200" y="337" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="600">Phase 3a · Risk Manager</text>
+      <text x="200" y="356" text-anchor="middle" fill="#64748b" font-size="10">评估新参数风控合规性</text>
+
+      <rect x="400" y="310" width="300" height="70" rx="8" fill="rgba(251,146,60,.25)" stroke="#fb923c" stroke-width="1.5"/>
+      <text x="550" y="337" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="600">Phase 3b · Execution Specialist</text>
+      <text x="550" y="356" text-anchor="middle" fill="#64748b" font-size="10">评估滑点/执行可行性</text>
+
+      <rect x="750" y="310" width="300" height="70" rx="8" fill="rgba(251,146,60,.25)" stroke="#fb923c" stroke-width="1.5"/>
+      <text x="900" y="337" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="600">Phase 3c · Performance Analyst</text>
+      <text x="900" y="356" text-anchor="middle" fill="#64748b" font-size="10">评估新参数预期绩效</text>
+
+      <text x="50" y="330" fill="#475569" font-size="9">并行</text>
+
+      <line x1="200" y1="380" x2="550" y2="415" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrow2Amber)"/>
+      <line x1="550" y1="380" x2="550" y2="415" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrow2Amber)"/>
+      <line x1="900" y1="380" x2="550" y2="415" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrow2Amber)"/>
+
+      <!-- Frontend + QA (on demand) -->
+      <rect x="50" y="420" width="300" height="55" rx="8" fill="rgba(76,29,149,.5)" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3"/>
+      <text x="200" y="444" text-anchor="middle" fill="#a78bfa" font-size="11" font-weight="600">Phase 4a · UI Architect</text>
+      <text x="200" y="462" text-anchor="middle" fill="#64748b" font-size="9">按需更新前端/仪表盘</text>
+
+      <rect x="400" y="420" width="300" height="55" rx="8" fill="rgba(76,29,149,.5)" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,3"/>
+      <text x="550" y="444" text-anchor="middle" fill="#a78bfa" font-size="11" font-weight="600">Phase 4b · QA/UX Tester</text>
+      <text x="550" y="462" text-anchor="middle" fill="#64748b" font-size="9">按需功能性+UX测试</text>
+
+      <line x1="200" y1="475" x2="550" y2="510" stroke="#a78bfa" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow2Slate)"/>
+      <line x1="550" y1="475" x2="550" y2="510" stroke="#a78bfa" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow2Slate)"/>
+
+      <!-- DevOps -->
+      <rect x="680" y="500" width="300" height="55" rx="8" fill="rgba(30,41,59,.6)" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="830" y="524" text-anchor="middle" fill="#94a3b8" font-size="12" font-weight="600">Phase 5 · DevOps（汇总报告）</text>
+      <text x="830" y="542" text-anchor="middle" fill="#64748b" font-size="10">整合所有摘要 → MD + DOCX</text>
+
+      <line x1="830" y1="555" x2="830" y2="590" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow2Slate)"/>
+
+      <!-- Quant Tutor -->
+      <rect x="680" y="595" width="300" height="55" rx="8" fill="rgba(136,19,55,.5)" stroke="#fb7185" stroke-width="1.5"/>
+      <text x="830" y="619" text-anchor="middle" fill="#fb7185" font-size="12" font-weight="600">Phase 6 · Quant Tutor（量化导师）</text>
+      <text x="830" y="637" text-anchor="middle" fill="#64748b" font-size="10">追加概念讲解 → concepts_explained.json</text>
+
+      <line x1="830" y1="650" x2="830" y2="685" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arrow2Rose)"/>
+
+      <!-- Architect Review + Paper Trading Decision -->
+      <rect x="600" y="690" width="460" height="70" rx="8" fill="rgba(120,53,15,.4)" stroke="#fbbf24" stroke-width="1.5"/>
+      <text x="830" y="715" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="600">Phase 7 · System Architect（架构师审阅）</text>
+      <text x="830" y="735" text-anchor="middle" fill="#64748b" font-size="10">审阅 → 决定是否进入 Paper Trading 观察期</text>
+      <text x="830" y="752" text-anchor="middle" fill="#475569" font-size="9">新参数需 ≥5 个交易日静默观察后才可实盘</text>
+
+      <line x1="830" y1="760" x2="830" y2="790" stroke="#fbbf24" stroke-width="1.5"/>
+
+      <!-- Decision diamond -->
+      <polygon points="830,790 910,830 830,870 750,830" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="1.5"/>
+      <text x="830" y="828" text-anchor="middle" fill="#fbbf24" font-size="10" font-weight="600">通过?</text>
+      <text x="830" y="842" text-anchor="middle" fill="#64748b" font-size="8">架构师决定</text>
+
+      <!-- Decision branches -->
+      <line x1="910" y1="830" x2="1050" y2="830" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow2Green)"/>
+      <text x="990" y="822" text-anchor="middle" fill="#34d399" font-size="10">✅ 通过</text>
+
+      <line x1="750" y1="830" x2="50" y2="830" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arrow2Rose)"/>
+      <text x="400" y="822" text-anchor="middle" fill="#fb7185" font-size="10">❌ 驳回</text>
+
+      <rect x="50" y="790" width="230" height="50" rx="8" fill="rgba(30,41,59,.6)" stroke="#94a3b8" stroke-width="1"/>
+      <text x="165" y="813" text-anchor="middle" fill="#94a3b8" font-size="10">🔄 返回 Quant Researcher 重做</text>
+      <text x="165" y="828" text-anchor="middle" fill="#64748b" font-size="8">附带架构师驳回理由</text>
+
+      <!-- Paper Trading -->
+      <rect x="800" y="890" width="260" height="55" rx="8" fill="rgba(6,78,59,.6)" stroke="#34d399" stroke-width="1.5"/>
+      <text x="930" y="914" text-anchor="middle" fill="#34d399" font-size="12" font-weight="600">📋 Paper Trading 观察</text>
+      <text x="930" y="932" text-anchor="middle" fill="#64748b" font-size="10">≥5 个交易日静默监测</text>
+
+      <line x1="1050" y1="830" x2="930" y2="890" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow2Green)"/>
+
+      <rect x="800" y="960" width="260" height="45" rx="8" fill="rgba(8,51,68,.5)" stroke="#22d3ee" stroke-width="1.5"/>
+      <text x="930" y="980" text-anchor="middle" fill="#22d3ee" font-size="10" font-weight="600">🚀 实盘部署</text>
+      <text x="930" y="996" text-anchor="middle" fill="#64748b" font-size="8">自动化注入 settings.json</text>
+
+      <line x1="930" y1="945" x2="930" y2="960" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow2Green)"/>
+
+      <!-- SDD template note -->
+      <rect x="50" y="200" width="240" height="50" rx="6" fill="rgba(76,29,149,.4)" stroke="#a78bfa" stroke-width="1"/>
+      <text x="170" y="222" text-anchor="middle" fill="#a78bfa" font-size="10" font-weight="600">sdd-template.md</text>
+      <text x="170" y="240" text-anchor="middle" fill="#64748b" font-size="9">策略定义文档模板</text>
+
+      <!-- Timing note -->
+      <text x="550" y="1020" text-anchor="middle" fill="#334155" font-size="9">Pipeline 总耗时 ~8~15 分钟（含回测+参数寻优）| 与每日监控共享 bybit_data_fetcher.py 数据源</text>
+    </svg>
+  </div>
+
+  <!-- === COMPARISON TABLE === -->
+  <div class="card" style="border-color:#2d3748">
+    <div class="card-header">
+      <div class="card-dot emerald"></div>
+      <h3>📊 两种模式的角色调用对比</h3>
+    </div>
+    <svg viewBox="0 0 1100 520" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="grid3" width="40" height="40" patternUnits="userSpaceOnUse">
+          <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+        </pattern>
+      </defs>
+      <rect width="1100" height="520" fill="url(#grid3)" />
+
+      <!-- Header row -->
+      <rect x="40" y="20" width="340" height="40" rx="6" fill="rgba(30,41,59,.8)" stroke="#475569" stroke-width="1"/>
+      <text x="210" y="46" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="600">角色</text>
+
+      <rect x="400" y="20" width="300" height="40" rx="6" fill="rgba(8,51,68,.6)" stroke="#22d3ee" stroke-width="1"/>
+      <text x="550" y="46" text-anchor="middle" fill="#22d3ee" font-size="13" font-weight="600">📋 模式 A · 每日监控</text>
+
+      <rect x="720" y="20" width="340" height="40" rx="6" fill="rgba(120,53,15,.4)" stroke="#fbbf24" stroke-width="1"/>
+      <text x="890" y="46" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="600">📋 模式 B · 双周优化</text>
+
+      <!-- Row template: y=80, then +50 each -->
+      <!-- Row 1: Data Engineer -->
+      <rect x="40" y="80" width="340" height="42" rx="4" fill="rgba(8,51,68,.3)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="101" r="10" fill="rgba(8,51,68,.6)" stroke="#22d3ee" stroke-width="1"/>
+      <text x="65" y="105" text-anchor="middle" fill="#22d3ee" font-size="9" font-weight="600">1</text>
+      <text x="90" y="105" fill="#e2e8f0" font-size="11">Data Engineer（数据工程师）</text>
+
+      <rect x="400" y="80" width="300" height="42" rx="4" fill="rgba(8,51,68,.3)" stroke="#22d3ee" stroke-width="0.5"/>
+      <text x="550" y="105" text-anchor="middle" fill="#22d3ee" font-size="11">✅ Phase 0 — 串行先行</text>
+
+      <rect x="720" y="80" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="105" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 0 — 串行先行</text>
+
+      <!-- Row 2: Quant Researcher -->
+      <rect x="40" y="130" width="340" height="42" rx="4" fill="rgba(6,78,59,.3)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="151" r="10" fill="rgba(6,78,59,.6)" stroke="#34d399" stroke-width="1"/>
+      <text x="65" y="155" text-anchor="middle" fill="#34d399" font-size="9" font-weight="600">2</text>
+      <text x="90" y="155" fill="#e2e8f0" font-size="11">Quant Researcher（策略研究员）</text>
+
+      <rect x="400" y="130" width="300" height="42" rx="4" fill="rgba(30,41,59,.3)" stroke="#475569" stroke-width="0.5"/>
+      <text x="550" y="155" text-anchor="middle" fill="#475569" font-size="11">❌ 不参与</text>
+
+      <rect x="720" y="130" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="155" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 1 — 写 SDD</text>
+
+      <!-- Row 3: Backtesting -->
+      <rect x="40" y="180" width="340" height="42" rx="4" fill="rgba(6,78,59,.3)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="201" r="10" fill="rgba(6,78,59,.6)" stroke="#34d399" stroke-width="1"/>
+      <text x="65" y="205" text-anchor="middle" fill="#34d399" font-size="9" font-weight="600">3</text>
+      <text x="90" y="205" fill="#e2e8f0" font-size="11">Backtesting Specialist（回测专家）</text>
+
+      <rect x="400" y="180" width="300" height="42" rx="4" fill="rgba(30,41,59,.3)" stroke="#475569" stroke-width="0.5"/>
+      <text x="550" y="205" text-anchor="middle" fill="#475569" font-size="11">❌ 不参与</text>
+
+      <rect x="720" y="180" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="205" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 2 — 回测+寻优</text>
+
+      <!-- Row 4: Risk Manager -->
+      <rect x="40" y="230" width="340" height="42" rx="4" fill="rgba(251,146,60,.15)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="251" r="10" fill="rgba(251,146,60,.4)" stroke="#fb923c" stroke-width="1"/>
+      <text x="65" y="255" text-anchor="middle" fill="#fb923c" font-size="9" font-weight="600">4</text>
+      <text x="90" y="255" fill="#e2e8f0" font-size="11">Risk Manager（风控经理）</text>
+
+      <rect x="400" y="230" width="300" height="42" rx="4" fill="rgba(251,146,60,.15)" stroke="#fb923c" stroke-width="0.5"/>
+      <text x="550" y="255" text-anchor="middle" fill="#fb923c" font-size="11">✅ Phase 1a — 并行</text>
+
+      <rect x="720" y="230" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="255" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 3a — 评估新参数</text>
+
+      <!-- Row 5: Execution -->
+      <rect x="40" y="280" width="340" height="42" rx="4" fill="rgba(251,146,60,.15)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="301" r="10" fill="rgba(251,146,60,.4)" stroke="#fb923c" stroke-width="1"/>
+      <text x="65" y="305" text-anchor="middle" fill="#fb923c" font-size="9" font-weight="600">5</text>
+      <text x="90" y="305" fill="#e2e8f0" font-size="11">Execution Specialist（交易执行）</text>
+
+      <rect x="400" y="280" width="300" height="42" rx="4" fill="rgba(251,146,60,.15)" stroke="#fb923c" stroke-width="0.5"/>
+      <text x="550" y="305" text-anchor="middle" fill="#fb923c" font-size="11">✅ Phase 1b — 并行</text>
+
+      <rect x="720" y="280" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="305" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 3b — 评估新参数</text>
+
+      <!-- Row 6: Performance -->
+      <rect x="40" y="330" width="340" height="42" rx="4" fill="rgba(251,146,60,.15)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="351" r="10" fill="rgba(251,146,60,.4)" stroke="#fb923c" stroke-width="1"/>
+      <text x="65" y="355" text-anchor="middle" fill="#fb923c" font-size="9" font-weight="600">6</text>
+      <text x="90" y="355" fill="#e2e8f0" font-size="11">Performance Analyst（绩效分析）</text>
+
+      <rect x="400" y="330" width="300" height="42" rx="4" fill="rgba(251,146,60,.15)" stroke="#fb923c" stroke-width="0.5"/>
+      <text x="550" y="355" text-anchor="middle" fill="#fb923c" font-size="11">✅ Phase 1c — 并行</text>
+
+      <rect x="720" y="330" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="355" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 3c — 评估新参数</text>
+
+      <!-- Row 7: UI + QA -->
+      <rect x="40" y="380" width="340" height="42" rx="4" fill="rgba(76,29,149,.3)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="401" r="10" fill="rgba(76,29,149,.5)" stroke="#a78bfa" stroke-width="1"/>
+      <text x="65" y="405" text-anchor="middle" fill="#a78bfa" font-size="9" font-weight="600">7</text>
+      <text x="90" y="405" fill="#e2e8f0" font-size="11">UI Architect + QA/UX Tester</text>
+
+      <rect x="400" y="380" width="300" height="42" rx="4" fill="rgba(30,41,59,.3)" stroke="#475569" stroke-width="0.5"/>
+      <text x="550" y="405" text-anchor="middle" fill="#475569" font-size="11">❌ 不参与</text>
+
+      <rect x="720" y="380" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="405" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 4a/4b — 按需</text>
+
+      <!-- Row 8: DevOps -->
+      <rect x="40" y="430" width="340" height="42" rx="4" fill="rgba(30,41,59,.3)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="451" r="10" fill="rgba(30,41,59,.7)" stroke="#94a3b8" stroke-width="1"/>
+      <text x="65" y="455" text-anchor="middle" fill="#94a3b8" font-size="9" font-weight="600">8</text>
+      <text x="90" y="455" fill="#e2e8f0" font-size="11">DevOps / Report Specialist</text>
+
+      <rect x="400" y="430" width="300" height="42" rx="4" fill="rgba(30,41,59,.3)" stroke="#94a3b8" stroke-width="0.5"/>
+      <text x="550" y="455" text-anchor="middle" fill="#94a3b8" font-size="11">✅ Phase 2 — 汇总报告</text>
+
+      <rect x="720" y="430" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="455" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 5 — 汇总报告</text>
+
+      <!-- Row 9: Quant Tutor -->
+      <rect x="40" y="480" width="340" height="42" rx="4" fill="rgba(136,19,55,.3)" stroke="#1e293b" stroke-width="0.5"/>
+      <circle cx="65" cy="501" r="10" fill="rgba(136,19,55,.5)" stroke="#fb7185" stroke-width="1"/>
+      <text x="65" y="505" text-anchor="middle" fill="#fb7185" font-size="9" font-weight="600">9</text>
+      <text x="90" y="505" fill="#e2e8f0" font-size="11">Quant Tutor（量化导师）</text>
+
+      <rect x="400" y="480" width="300" height="42" rx="4" fill="rgba(136,19,55,.2)" stroke="#fb7185" stroke-width="0.5"/>
+      <text x="550" y="505" text-anchor="middle" fill="#fb7185" font-size="11">✅ Phase 3</text>
+
+      <rect x="720" y="480" width="340" height="42" rx="4" fill="rgba(120,53,15,.3)" stroke="#fbbf24" stroke-width="0.5"/>
+      <text x="890" y="505" text-anchor="middle" fill="#fbbf24" font-size="11">✅ Phase 6</text>
+    </svg>
+  </div>
+
+  <!-- Summary Cards -->
+  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-top:8px;">
+
+    <div class="card" style="border-color:#22d3ee55">
+      <div class="card-header">
+        <div class="card-dot cyan"></div>
+        <h3>🚀 每日监控（模式 A）</h3>
+      </div>
+      <ul>
+        <li>⏰ 每天 12:00 CST 自动执行</li>
+        <li>📐 4 个角色并行（风控/执行/绩效）</li>
+        <li>📤 输出：文字概要 + DOCX → Telegram</li>
+        <li>⏱ 总耗时 ~3~5 分钟</li>
+        <li>🧠 Quant Tutor 每天轮换讲解不同概念</li>
+        <li>⚡ 无需策略研究或回测</li>
+      </ul>
+    </div>
+
+    <div class="card" style="border-color:#fbbf2455">
+      <div class="card-header">
+        <div class="card-dot amber"></div>
+        <h3>🔄 双周优化（模式 B）</h3>
+      </div>
+      <ul>
+        <li>📅 每月 1 日、15 日执行</li>
+        <li>🔬 Quant Researcher 研究 → SDD</li>
+        <li>🛠 Backtesting Specialist 回测+寻优</li>
+        <li>⏱ 总耗时 ~8~15 分钟</li>
+        <li>📥 注入过去 14 天监控历史作为上下文</li>
+        <li>✅ 架构师决定 → Paper Trading → 实盘</li>
+      </ul>
+    </div>
+
+    <div class="card" style="border-color:#a78bfa55">
+      <div class="card-header">
+        <div class="card-dot violet"></div>
+        <h3>🏗️ 共享基础设施</h3>
+      </div>
+      <ul>
+        <li>📊 Bybit DEMO 实盘数据注入（bybit_data_fetcher.py）</li>
+        <li>📁 统一输出 ~/.hermes/cron/output/{date}/</li>
+        <li>📚 strategy_history.json 历史绩效追踪</li>
+        <li>📝 corrections.json 分析错误标注</li>
+        <li>📖 concepts_explained.json 概念追踪</li>
+        <li>🔧 quant-team-orchestrator 调度器</li>
+      </ul>
+    </div>
+
+  </div>
+
+  <footer>
+    Quant Trading Team · Pipeline v2.0 · 节奏解耦架构 · Generated 2026-05-28
+  </footer>
+</div>
+</body>
+</html>
