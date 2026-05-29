@@ -101,7 +101,8 @@ export default function LogsPage() {
                value={symbol}
                onChange={e => { setSymbol(e.target.value); setLimit(100); }}
               style={{
-                fontSize: 12, padding: '3px 24px 3px 8px', borderRadius: 4,
+                fontSize: 12, padding: '7px 24px 7px 8px', borderRadius: 4,
+                lineHeight: 1.2,
                 border: '1px solid var(--border)', background: 'var(--bg-secondary)',
                 color: 'var(--text-primary)', fontWeight: 600, cursor: 'pointer',
                 appearance: 'none',
@@ -133,9 +134,9 @@ export default function LogsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>时间</th>
+                <th style={{ paddingRight: 6 }}>时间</th>
+                <th>交易对</th>
                 <th>动作</th>
-                <th>来源</th>
                 <th>K线周期</th>
                 <th>类型</th>
                 <th>入场价</th>
@@ -160,18 +161,24 @@ export default function LogsPage() {
                   
                   return (
                     <tr key={t.execId}>
-                      <td style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                      <td style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap', paddingRight: 6 }}>
                         <div>{new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })}</div>
                         <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
                           {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}
                           <span style={{ fontSize: 9, marginLeft: 2 }}>+8</span>
                         </div>
                       </td>
-                      <td style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                        {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
+                      <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                        {t.symbol.replace('USDT', '')}
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>USDT</div>
                       </td>
-                      <td style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-                        {t.orderLinkId?.includes('_SVR_') ? '☁️ 云端' : t.orderLinkId?.includes('_LOC_') ? '💻 本地' : '📱 手动/其他'}
+                      <td>
+                        <div style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                          {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2, fontWeight: 400 }}>
+                          {t.orderLinkId?.includes('_SVR_') ? '☁️ 云端' : t.orderLinkId?.includes('_LOC_') ? '💻 本地' : '📱 手动/其他'}
+                        </div>
                       </td>
                       <td style={{ color: 'var(--text-secondary)', fontSize: 13, fontWeight: 500 }}>
                         {(() => {

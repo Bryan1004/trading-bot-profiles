@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
@@ -14,8 +14,25 @@ const navItems = [
 ];
 
 export default function Sidebar() {
-  const [collapsed, setCollapsed] = useState(false);
+  // Start collapsed on tablet (768–1023px), expanded on desktop (≥1024px)
+  const [collapsed, setCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const w = window.innerWidth;
+    return w >= 768 && w < 1024;
+  });
   const pathname = usePathname();
+
+  // Keep in sync if the window resizes across breakpoints
+  useEffect(() => {
+    const handler = () => {
+      const w = window.innerWidth;
+      if (w >= 768 && w < 1024) setCollapsed(true);
+      else if (w >= 1024) setCollapsed(false);
+    };
+    window.addEventListener('resize', handler);
+    return () => window.removeEventListener('resize', handler);
+  }, []);
+
 
   return (
     <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>

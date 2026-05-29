@@ -513,7 +513,25 @@ html, body {
   background: var(--bg-card);
 }
 
-/* Date input calendar icon styling */
+/* Date input — iOS Safari / WebKit normalization */
+input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+}
+
+input[type="date"]::-webkit-date-and-time-value {
+  margin: 0;
+  padding: 0;
+  display: block;
+  min-height: 1.5em;
+  line-height: 1.5;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+}
+
 input[type="date"]::-webkit-calendar-picker-indicator {
   filter: invert(0.6);
   cursor: pointer;
@@ -806,7 +824,16 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 /* Responsive adjustments */
 /* Responsive adjustments */
-@media (max-width: 768px) {
+/* ── Tablet (iPad portrait 768–1023px) ── */
+/* React initialises sidebar as collapsed on this range (see Sidebar.tsx). */
+/* This block just ensures it never overflows if JS is slow / hydrating. */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .sidebar:not(.collapsed) {
+    max-width: 220px;
+  }
+}
+
+@media (max-width: 767px) {
   .app-layout {
     flex-direction: column;
     height: auto;
