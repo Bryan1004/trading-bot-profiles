@@ -241,14 +241,14 @@ export default function PositionsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ width: 70, paddingRight: 6 }}>平仓时间</th>
-                <th style={{ width: 90 }}>交易对</th>
-                <th>平仓前方向</th>
-                <th>数量</th>
-                <th>平仓原因</th>
-                <th>开仓均价</th>
-                <th>平仓均价</th>
-                <th>实现盈亏 (USDT)</th>
+                <th style={{ width: 72, paddingRight: 6 }}>平仓时间</th>
+                <th style={{ width: 'auto', minWidth: 90 }}>交易对</th>
+                <th style={{ width: 66 }}>方向</th>
+                <th style={{ width: 60 }}>数量</th>
+                <th style={{ width: 72 }}>原因</th>
+                <th style={{ width: 90 }}>开仓均价</th>
+                <th style={{ width: 90 }}>平仓均价</th>
+                <th style={{ width: 110 }}>实现盈亏</th>
               </tr>
             </thead>
             <tbody>
@@ -265,11 +265,11 @@ export default function PositionsPage() {
                   const pnlSign  = p.closedPnl > 0 ? '+' : '';
                   return (
                     <tr key={`${p.orderId}-${i}`}>
-                      <td style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap', paddingRight: 6 }}>
-                        <div>{new Date(p.updatedTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })}</div>
+                      <td style={{ color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap', paddingRight: 6, overflow: 'hidden' }}>
+                        <div>{new Date(p.updatedTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })}</div>
                         <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                          {new Date(p.updatedTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}
-                          <span style={{ fontSize: 9, marginLeft: 2 }}>+8</span>
+                          {new Date(p.updatedTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })}
+                          <span style={{ fontSize: 9, marginLeft: 1 }}>+8</span>
                         </div>
                       </td>
                       <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>

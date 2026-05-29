@@ -1,0 +1,2 @@
+{"eventType":"exit","timestamp":"2026-05-29T14:51:30.413Z","symbol":"ETHUSDT","side":"SHORT","entryPrice":2017.71,"exitPrice":1977.9,"qty":1.05,"pnl":40.33835228,"pnlPct":1.9730288297128897,"exitReason":"部分止盈","environment":"[DEMO]"}
+{"eventType":"exit","timestamp":"2026-05-29T14:51:31.728Z","symbol":"SOLUSDT","side":"SHORT","entryPrice":82.25,"exitPrice":80.6,"qty":25.8,"pnl":41.09958475,"pnlPct":2.00607902735563,"exitReason":"部分止盈","environment":"[DEMO]"}

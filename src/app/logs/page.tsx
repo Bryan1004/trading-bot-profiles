@@ -134,15 +134,15 @@ export default function LogsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ width: 70, paddingRight: 6 }}>时间</th>
-                <th style={{ width: 90 }}>交易对</th>
-                <th>动作</th>
-                <th>K线周期</th>
-                <th>类型</th>
-                <th>入场价</th>
-                <th>数量</th>
-                <th>成交额</th>
-                <th>手续费方</th>
+                <th style={{ width: 72, paddingRight: 6 }}>时间</th>
+                <th style={{ width: 'auto', minWidth: 90 }}>交易对</th>
+                <th style={{ width: 74 }}>动作</th>
+                <th style={{ width: 60 }}>周期</th>
+                <th style={{ width: 70 }}>类型</th>
+                <th style={{ width: 90 }}>入场价</th>
+                <th style={{ width: 60 }}>数量</th>
+                <th style={{ width: 90 }}>成交额</th>
+                <th style={{ width: 60 }}>费方</th>
               </tr>
             </thead>
             <tbody>
@@ -161,11 +161,11 @@ export default function LogsPage() {
                   
                   return (
                     <tr key={t.execId}>
-                      <td style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap', paddingRight: 6 }}>
-                        <div>{new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })}</div>
+                      <td style={{ color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap', paddingRight: 6, overflow: 'hidden' }}>
+                        <div>{new Date(t.execTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })}</div>
                         <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                          {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}
-                          <span style={{ fontSize: 9, marginLeft: 2 }}>+8</span>
+                          {new Date(t.execTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })}
+                          <span style={{ fontSize: 9, marginLeft: 1 }}>+8</span>
                         </div>
                       </td>
                       <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
