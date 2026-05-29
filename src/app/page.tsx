@@ -690,7 +690,7 @@ export default function HomePage() {
                 {/* 今日PnL */}
                 <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>📉 今日PnL</div>
-                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.dailyLossTriggered ? 'var(--accent-red)' : (circuitBreaker.todayPnL >= 0 ? 'var(--accent-green)' : 'var(--accent-red)') }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.dailyLossTriggered ? 'var(--accent-red)' : (circuitBreaker.todayPnL > 0 ? 'var(--accent-green)' : circuitBreaker.todayPnL < 0 ? 'var(--accent-red)' : 'var(--text-muted)') }}>
                     {circuitBreaker.todayPnL >= 0 ? '+' : ''}{circuitBreaker.todayPnL.toFixed(2)} USDT
                   </div>
                   <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
@@ -720,7 +720,7 @@ export default function HomePage() {
                 {/* 30日PnL */}
                 <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>📊 30日PnL</div>
-                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.monthLossTriggered ? 'var(--accent-red)' : (circuitBreaker.monthPnL >= 0 ? 'var(--accent-green)' : 'var(--accent-red)') }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.monthLossTriggered ? 'var(--accent-red)' : (circuitBreaker.monthPnL > 0 ? 'var(--accent-green)' : circuitBreaker.monthPnL < 0 ? 'var(--accent-red)' : 'var(--text-muted)') }}>
                     {circuitBreaker.monthPnL >= 0 ? '+' : ''}{circuitBreaker.monthPnL.toFixed(2)} USDT
                   </div>
                   <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>

@@ -241,8 +241,8 @@ export default function PositionsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ paddingRight: 6 }}>平仓时间</th>
-                <th>交易对</th>
+                <th style={{ width: 70, paddingRight: 6 }}>平仓时间</th>
+                <th style={{ width: 90 }}>交易对</th>
                 <th>平仓前方向</th>
                 <th>数量</th>
                 <th>平仓原因</th>

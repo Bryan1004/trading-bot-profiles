@@ -134,8 +134,8 @@ export default function LogsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ paddingRight: 6 }}>时间</th>
-                <th>交易对</th>
+                <th style={{ width: 70, paddingRight: 6 }}>时间</th>
+                <th style={{ width: 90 }}>交易对</th>
                 <th>动作</th>
                 <th>K线周期</th>
                 <th>类型</th>
