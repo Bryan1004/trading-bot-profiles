@@ -1,15 +1,19 @@
 import { NextResponse } from 'next/server';
+export const dynamic = 'force-dynamic';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fetchKlines, type Exchange } from '@/lib/klines';
+import { computeSignal } from '@/lib/strategy/signals';
 import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 import { generateTradeCardImage, type ExitCardData } from '@/lib/trade-card';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const LAST_POS_PATH  = path.join(process.cwd(), 'config', 'last_positions.json');
 const EXIT_LOG_PATH  = path.join(process.cwd(), 'config', 'exit_notified.json');
-const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json'); // track notified exits
+const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
+const SIGNAL_SNAP_PATH = path.join(process.cwd(), 'config', 'signal_snapshots.jsonl');
+const POS_EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
 
 function readSettings(): Record<string, any> {
   try {
@@ -275,6 +279,29 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
         }
 
         console.log(`[Monitor Exit] ${last.symbol} closed: ${exitPnl >= 0 ? '+' : ''}${exitPnl.toFixed(2)} USDT`);
+
+        // ── 写入仓位事件（平仓） ──
+        try {
+          const dir = path.dirname(POS_EVENTS_PATH);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          const exitEntry = JSON.stringify({
+            eventType: 'exit',
+            timestamp: new Date().toISOString(),
+            symbol: last.symbol,
+            side: side,
+            entryPrice: last.avgPrice,
+            exitPrice,
+            qty: last.size,
+            pnl: exitPnl,
+            pnlPct,
+            exitReason: exitType,
+            environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+          }) + '\n';
+          fs.appendFileSync(POS_EVENTS_PATH, exitEntry, 'utf-8');
+        } catch (peErr) {
+          console.error('[PosEvent] Failed to write exit:', peErr);
+        }
+
         notified.add(notifyKey);
       } catch (e: any) {
         console.error(`[Monitor Exit] Error fetching close for ${last.symbol}:`, e.message);
@@ -304,6 +331,22 @@ export async function GET(req: Request) {
     let overallMessage = '扫描完毕，暂无入场信号';
     let anyExecuted = false;
 
+    // ── 信号快照去重（只在信号变化时落盘） ──
+    const lastSignalSnap: Record<string, string> = {};
+    try {
+      if (fs.existsSync(SIGNAL_SNAP_PATH)) {
+        const lines = fs.readFileSync(SIGNAL_SNAP_PATH, 'utf-8').trim().split('\n').filter(Boolean);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          try {
+            const rec = JSON.parse(lines[i]);
+            if (rec.symbol && rec.signal && !lastSignalSnap[rec.symbol]) {
+              lastSignalSnap[rec.symbol] = rec.signal;
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+
     for (const symbol of symbols) {
       try {
         // 1. 获取最新 K 线
@@ -313,39 +356,38 @@ export async function GET(req: Request) {
           continue;
         }
 
-        const ts: number[]     = klines.map(k => Math.floor(k[0] / 1000));
-        const closes: number[] = klines.map(k => k[4]);
-        const last = closes.length - 1;
+        const ts: number[] = klines.map(k => Math.floor(k[0] / 1000));
+        const last = ts.length - 1;
 
-        // 2. 计算指标
-        const e20Arr = computeEMA(closes, 20);
-        const e55Arr = computeEMA(closes, 55);
-        const rsiArr = computeRSI(closes);
-        const { dif, dea } = computeMACD(closes);
-
-        const price    = closes[last];
-        const ema20    = e20Arr[last];
-        const ema55    = e55Arr[last];
-        const rsi      = rsiArr[last];
-        const currentDif = dif[last];
-        const currentDea = dea[last];
-
-        // 3. 信号判定
-        const bullTrend  = ema20 > ema55;
-        const bearTrend  = ema20 < ema55;
-        const macdGolden = currentDif > currentDea;
-        const macdDeath  = currentDif < currentDea;
-
-        const deviationPct = (Math.abs(price - ema20) / ema20) * 100;
-        const safeDeviation = deviationPct <= 1.5;
-        const rsiSafeForLong = rsi < 65;
-        const rsiSafeForShort = rsi > 35;
-
-        let signal: 'LONG' | 'SHORT' | 'NONE' = 'NONE';
-        if (bullTrend && macdGolden && safeDeviation && rsiSafeForLong) signal = 'LONG';
-        else if (bearTrend && macdDeath && safeDeviation && rsiSafeForShort) signal = 'SHORT';
+        // 2. 共享信号计算（单一真相源）
+        const sig = computeSignal(klines);
+        const { signal, price, ema20, ema55, rsi,
+                macdDif: currentDif, macdDea: currentDea,
+                deviationPct, bullTrend, bearTrend, macdGolden, macdDeath } = sig;
 
         console.log(`[Monitor] ${symbol} ${new Date().toISOString()} | Price: ${price} | Signal: ${signal}`);
+
+        // ── 信号快照落盘（仅信号变化时写入） ──
+        try {
+          const prevSignal = lastSignalSnap[symbol];
+          if (signal !== prevSignal) {
+            const dir = path.dirname(SIGNAL_SNAP_PATH);
+            if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+            const entry = JSON.stringify({
+              timestamp: new Date().toISOString(),
+              symbol, price, signal, candleTs: ts[last], interval,
+              ema20: ema20.toFixed(2), ema55: ema55.toFixed(2), rsi: rsi.toFixed(1),
+              macdDif: currentDif.toFixed(2), macdDea: currentDea.toFixed(2),
+              deviationPct: deviationPct.toFixed(2),
+              bullTrend, bearTrend, macdGolden, macdDeath,
+            }) + '\n';
+            fs.appendFileSync(SIGNAL_SNAP_PATH, entry, 'utf-8');
+            lastSignalSnap[symbol] = signal;
+            console.log(`[SignalSnap] ${symbol}: ${prevSignal || '?'} → ${signal}`);
+          }
+        } catch (snapErr) {
+          console.error('[SignalSnap] Write error:', snapErr);
+        }
 
         // 4. 如果有信号，调用下单接口
         if (signal !== 'NONE') {
@@ -358,10 +400,8 @@ export async function GET(req: Request) {
             continue;
           }
 
-          const protocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
-          const host = req.headers.get('host') || 'localhost:3000';
-
-          const execRes = await fetch(`${protocol}://${host}/api/execute`, {
+          // 内部调用 execute 接口 — 直接用 127.0.0.1 避免 req.headers 读取失败
+          const execRes = await fetch(`http://127.0.0.1:3000/api/execute`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ symbol, signal, price, candleTs: ts[last], interval })

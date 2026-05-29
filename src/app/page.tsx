@@ -5,7 +5,7 @@ import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/component
 const BacktestCharts = dynamic(() => import('@/components/BacktestCharts'), { ssr: false });
 
 import { globalCache } from '@/lib/cache';
-import { computeEMA, computeRSI, computeMACD, isMACDGoldenCross, isMACDDeathCross } from '@/lib/indicators';
+import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  策略（与回测完全一致）：
@@ -91,6 +91,8 @@ export default function HomePage() {
   const [chartData, setChartData]           = useState<ChartData | null>(globalCache.dashboardChartData || null);
   const [realTradesLoaded, setRealTradesLoaded] = useState(globalCache.realTradesLoaded || false);
   const [circuitBreaker, setCircuitBreaker]     = useState<any>(globalCache.circuitBreaker || null);
+  const [overviewData, setOverviewData]         = useState<any[]>(globalCache.signalOverview || []);
+  const [overviewLoading, setOverviewLoading]   = useState(false);
   const lastExecRef                 = useRef<number>(globalCache.lastExecTime || 0);
 
   const fetchBalance = useCallback(async () => {
@@ -176,6 +178,44 @@ export default function HomePage() {
     } catch { /* silently ignore */ }
   }, []);
 
+  const fetchSignalOverview = useCallback(async () => {
+    try {
+      setOverviewLoading(true);
+      const res = await fetch('/api/signal-overview');
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.symbols) {
+        setOverviewData(json.symbols);
+        globalCache.signalOverview = json.symbols;
+        // 同步当前币种的信号到主面板（前端不再自算，依赖此数据源）
+        const cur = json.symbols.find((s: any) => s.symbol === symbol);
+        if (cur) {
+          const conditions = [
+            { label: `EMA20 (${cur.ema20.toFixed(0)}) > EMA55 (${cur.ema55.toFixed(0)}) — 多头排列`, met: cur.bullTrend },
+            { label: `EMA20 < EMA55 — 空头排列（做空用）`, met: cur.bearTrend },
+            { label: `MACD 处于多头状态：DIF > DEA`, met: cur.macdGolden },
+            { label: `MACD 处于空头状态：DIF < DEA`, met: cur.macdDeath },
+            { label: `防追高保护：偏离度 ${cur.deviationPct.toFixed(2)}% ≤ 1.5%`, met: cur.safeDeviation },
+            { label: `RSI 安全范围 (当前 ${cur.rsi.toFixed(1)})`, met: cur.rsiSafe },
+          ];
+          const upd = {
+            symbol: cur.symbol, price: cur.price, ema20: cur.ema20, ema55: cur.ema55,
+            rsi: cur.rsi, macdHist: 0, macdDif: 0, macdDea: 0,
+            macdGolden: cur.macdGolden, macdDeath: cur.macdDeath,
+            signal: cur.signal, signalReason: cur.signalReason, conditions,
+            lastUpdated: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          };
+          setData(upd);
+          globalCache.dashboardData = upd;
+        }
+      }
+    } catch {
+      // silently ignore — overview is non-critical
+    } finally {
+      setOverviewLoading(false);
+    }
+  }, [symbol]);
+
   const fetchData = useCallback(async (isInitial = false) => {
     try {
       setError('');
@@ -220,72 +260,39 @@ export default function HomePage() {
       const { dif, dea, hist } = computeMACD(closes);
 
       const last = closes.length - 1;
-      const prev = last - 1;
 
-      const price    = closes[last];
-      const ema20    = e20Arr[last];
-      const ema55    = e55Arr[last];
-      const rsi      = rsiArr[last];
       const macdHist = hist[last];
       const macdDif  = dif[last];
       const macdDea  = dea[last];
 
-      // ── 与回测几乎一致，但放宽了 MACD 限制（只看状态，不看瞬间） ───────────────
-      const bullTrend  = ema20 > ema55;
-      const bearTrend  = ema20 < ema55;
-      const macdGolden = dif[last] > dea[last]; // DIF 大于 DEA，即处于多头状态
-      const macdDeath  = dif[last] < dea[last]; // DIF 小于 DEA，即处于空头状态
-
-      // ── 防追高 / 均线回调过滤器 ───────────────────────────────────────────────
-      const deviationPct = (Math.abs(price - ema20) / ema20) * 100;
-      const safeDeviation = deviationPct <= 1.5; // 当前价不能偏离 EMA20 超过 1.5%
-
-      // ── 防超买超卖过滤器 (RSI过滤) ──────────────────────────────────────────────
-      const rsiSafeForLong = rsi < 65; // 做多时不可以处于超买极值
-      const rsiSafeForShort = rsi > 35; // 做空时不可以处于超卖极值
-
-      let signal: 'LONG' | 'SHORT' | 'NONE' = 'NONE';
-      let signalReason = '无信号：趋势与MACD状态不匹配';
-
-      if (bullTrend && macdGolden) {
-        if (!safeDeviation) {
-          signalReason = `拒绝做多：当前价偏离均线过远 (${deviationPct.toFixed(2)}% > 1.5%)，防止追高`;
-        } else if (!rsiSafeForLong) {
-          signalReason = `拒绝做多：RSI 已超买 (${rsi.toFixed(1)} > 65)，等待回调`;
-        } else {
-          signal = 'LONG';
-          signalReason = '安全捕捉：EMA多头 + MACD多头 + 乖离正常 + RSI健康';
-        }
-      } else if (bearTrend && macdDeath) {
-        if (!safeDeviation) {
-          signalReason = `拒绝做空：当前价偏离均线过远 (${deviationPct.toFixed(2)}% > 1.5%)，防止追跌`;
-        } else if (!rsiSafeForShort) {
-          signalReason = `拒绝做空：RSI 已超卖 (${rsi.toFixed(1)} < 35)，等待反弹`;
-        } else {
-          signal = 'SHORT';
-          signalReason = '安全捕捉：EMA空头 + MACD空头 + 乖离正常 + RSI健康';
-        }
+      // ── 信号由 /api/signal-overview 统一提供（前端不再重复计算） ──
+      const overview = overviewData.find((s: any) => s.symbol === symbol);
+      if (overview) {
+        const conditions = [
+          { label: `EMA20 (${overview.ema20.toFixed(0)}) > EMA55 (${overview.ema55.toFixed(0)}) — 多头排列`, met: overview.bullTrend },
+          { label: `EMA20 < EMA55 — 空头排列（做空用）`, met: overview.bearTrend },
+          { label: `MACD 处于多头状态：DIF > DEA`, met: overview.macdGolden },
+          { label: `MACD 处于空头状态：DIF < DEA`, met: overview.macdDeath },
+          { label: `防追高保护：偏离度 ${overview.deviationPct.toFixed(2)}% ≤ ${overview.safeDeviation ? '1.5' : '1.5'}%`, met: overview.safeDeviation },
+          { label: `RSI 安全范围 (当前 ${overview.rsi.toFixed(1)})`, met: overview.rsiSafe },
+        ];
+        setData({
+          symbol, price: overview.price, ema20: overview.ema20, ema55: overview.ema55,
+          rsi: overview.rsi,
+          macdHist, macdDif, macdDea,
+          macdGolden: overview.macdGolden, macdDeath: overview.macdDeath,
+          signal: overview.signal, signalReason: overview.signalReason, conditions,
+          lastUpdated: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        });
+        globalCache.dashboardData = {
+          symbol, price: overview.price, ema20: overview.ema20, ema55: overview.ema55,
+          rsi: overview.rsi,
+          macdHist, macdDif, macdDea,
+          macdGolden: overview.macdGolden, macdDeath: overview.macdDeath,
+          signal: overview.signal, signalReason: overview.signalReason, conditions,
+          lastUpdated: '',
+        };
       }
-
-      const conditions = [
-        { label: `EMA20 (${ema20.toFixed(0)}) > EMA55 (${ema55.toFixed(0)}) — 多头排列`, met: bullTrend },
-        { label: `EMA20 < EMA55 — 空头排列（做空用）`, met: bearTrend },
-        { label: `MACD 处于多头状态：DIF > DEA`, met: macdGolden },
-        { label: `MACD 处于空头状态：DIF < DEA`, met: macdDeath },
-        { label: `防追高保护：偏离度 ${deviationPct.toFixed(2)}% ≤ 1.5%`, met: safeDeviation },
-        { label: `RSI 安全范围 (当前 ${rsi.toFixed(1)})`, met: bearTrend ? rsiSafeForShort : rsiSafeForLong },
-      ];
-
-      const newData = {
-        symbol, price, ema20, ema55, rsi,
-        macdHist, macdDif, macdDea,
-        macdGolden, macdDeath,
-        signal, signalReason, conditions,
-        lastUpdated: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      };
-
-      setData(newData);
-      globalCache.dashboardData = newData;
 
       // 前端已剥离自动下单逻辑。
       // 现在的交易执行与决策完全由 /api/monitor 结合后台 heartbeat.js 处理，
@@ -324,6 +331,7 @@ export default function HomePage() {
     fetchBalance();
     fetchTrades();
     fetchCircuitBreaker();
+    fetchSignalOverview();
     // Monitor for closed positions (TP/SL) and send TG notifications
     const fetchMonitor = () => fetch(`/api/monitor?symbol=${symbol}`).catch(() => {});
     fetchMonitor();
@@ -332,8 +340,9 @@ export default function HomePage() {
     const iv3 = setInterval(fetchTrades,  10_000);
     const iv4 = setInterval(fetchMonitor, 30_000); // check every 30s
     const iv5 = setInterval(fetchCircuitBreaker, 10_000);
-    return () => { clearInterval(iv1); clearInterval(iv2); clearInterval(iv3); clearInterval(iv4); clearInterval(iv5); };
-  }, [fetchBalance, fetchTrades, fetchCircuitBreaker, symbol, intervalTime]); // Only intervalTime change should trigger non-initial fetchData
+    const iv6 = setInterval(fetchSignalOverview, 15_000); // refresh overview every 15s
+    return () => { clearInterval(iv1); clearInterval(iv2); clearInterval(iv3); clearInterval(iv4); clearInterval(iv5); clearInterval(iv6); };
+  }, [fetchBalance, fetchTrades, fetchCircuitBreaker, fetchSignalOverview, symbol, intervalTime]); // Only intervalTime change should trigger non-initial fetchData
 
   const toggleBot = async () => {
     const next = !botActive;
@@ -746,6 +755,69 @@ export default function HomePage() {
           )}
         </div>
       )}
+
+      {/* ── 币种信号概览 ── */}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>📡 币种信号概览</span>
+            {overviewLoading && <span className="spinner" style={{ width: 12, height: 12 }} />}
+          </div>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            点击任一行切换详情
+          </span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
+          {overviewData.length === 0 && !overviewLoading && (
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', gridColumn: '1 / -1', padding: '8px 0' }}>
+              正在获取信号数据...
+            </div>
+          )}
+          {overviewData.map((s: any) => {
+            const isLong   = s.signal === 'LONG';
+            const isShort  = s.signal === 'SHORT';
+            const isActive = s.symbol === symbol;
+            const sigColor = isLong  ? 'var(--accent-green)'
+                           : isShort ? 'var(--accent-red)'
+                           : 'var(--text-muted)';
+            const sigIcon  = isLong  ? '▲'
+                           : isShort ? '▼'
+                           : '—';
+            return (
+              <button
+                key={s.symbol}
+                onClick={() => setSymbol(s.symbol)}
+                style={{
+                  display: 'flex', flexDirection: 'column', gap: 6,
+                  padding: '10px 12px', borderRadius: 8, cursor: 'pointer',
+                  border: isActive ? '1px solid var(--accent-blue)' : '1px solid var(--border)',
+                  background: isActive ? 'rgba(59,130,246,0.08)' : 'var(--bg-hover)',
+                  color: 'var(--text-primary)', textAlign: 'left',
+                  transition: 'all 0.15s', fontSize: 12,
+                  fontFamily: 'inherit',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontWeight: 700, fontSize: 13 }}>
+                    {s.symbol.replace('USDT', '')}
+                  </span>
+                  <span style={{ color: sigColor, fontWeight: 700, fontSize: 14 }}>
+                    {sigIcon} {isLong ? '做多' : isShort ? '做空' : '无信号'}
+                  </span>
+                </div>
+                {s.price > 0 && (
+                  <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 13, fontWeight: 600 }}>
+                    ${s.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                )}
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                  {s.signalReason}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* ── 信号面板 ── */}
       <div className="section" style={{ marginBottom: 16 }}>

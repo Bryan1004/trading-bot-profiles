@@ -8,6 +8,7 @@ import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
+const POS_EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
 
 function readSettings(): Record<string, any> {
   try {
@@ -91,6 +92,31 @@ async function requestBybit(baseUrl: string, apiKey: string, apiSecret: string, 
     signal: AbortSignal.timeout(5000),
   });
   return res.json();
+}
+
+// ── 数量精度工具（按币种从 Bybit 获取 qtyStep） ────────────────────────────────
+const lotSizeCache = new Map<string, { qtyStep: number; minQty: number }>();
+
+async function getLotSize(symbol: string): Promise<{ qtyStep: number; minQty: number }> {
+  const cached = lotSizeCache.get(symbol);
+  if (cached) return cached;
+  try {
+    const res = await fetch(`https://api.bybit.com/v5/market/instruments-info?category=linear&symbol=${symbol}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return { qtyStep: 0.001, minQty: 0.001 };
+    const json = await res.json();
+    if (json.retCode !== 0) return { qtyStep: 0.001, minQty: 0.001 };
+    const lot = json.result?.list?.[0]?.lotSizeFilter;
+    if (!lot) return { qtyStep: 0.001, minQty: 0.001 };
+    const qtyStep = parseFloat(lot.qtyStep) || 0.001;
+    const minQty = parseFloat(lot.minOrderQty) || 0.001;
+    lotSizeCache.set(symbol, { qtyStep, minQty });
+    console.log(`[LotSize] ${symbol}: qtyStep=${qtyStep}, minQty=${minQty}`);
+    return { qtyStep, minQty };
+  } catch {
+    return { qtyStep: 0.001, minQty: 0.001 };
+  }
 }
 
 // ── 熔断检查 ──────────────────────────────────────────────────────────────────
@@ -428,9 +454,10 @@ export async function POST(req: Request) {
       qty = riskAmount / slDist;
     }
     
-    // BTC typical rounding (Bybit requires 3 decimals for BTCUSDT)
-    qty = Math.floor(qty * 1000) / 1000;
-    if (qty <= 0.001) qty = 0.001; // Fallback to minimum
+    // ── 按币种精度格式化数量 ──
+    const { qtyStep, minQty } = await getLotSize(symbol);
+    qty = Math.floor(qty / qtyStep) * qtyStep;
+    if (qty < minQty) qty = minQty;
     
     // 5. Place Order
     // 加仓时不在下单时附带止损（后续按均价重新计算），首次建仓直接带止损
@@ -450,6 +477,22 @@ export async function POST(req: Request) {
     const orderRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', orderParams);
 
     if (orderRes.retCode !== 0) {
+      // ── 记录执行失败到持久日志（供 data fetcher / 每日报告读取） ──
+      try {
+        const failLogPath = path.join(process.cwd(), 'config', 'execution_failures.jsonl');
+        const dir = path.dirname(failLogPath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const entry = JSON.stringify({
+          timestamp: new Date().toISOString(),
+          symbol, signal, price, interval: intervalStr,
+          error: orderRes.retMsg,
+          qty: orderParams.qty,
+          equity: totalEquity,
+        }) + '\n';
+        fs.appendFileSync(failLogPath, entry, 'utf-8');
+      } catch (logErr) {
+        console.error('[Execute] Failed to write failure log:', logErr);
+      }
       if (tgToken && tgChatId) await sendTelegram(tgToken, tgChatId, `❌ TradingBot 自动${isPyramiding ? '加仓' : '建仓'}失败: \n${orderRes.retMsg}`);
       return NextResponse.json({ error: orderRes.retMsg }, { status: 400 });
     }
@@ -580,6 +623,37 @@ export async function POST(req: Request) {
       }
     } catch (e) {
       console.error('[Snapshot] Failed to capture entry indicators:', e);
+    }
+
+    // ── 写入仓位事件（开仓） ──
+    try {
+      const dir = path.dirname(POS_EVENTS_PATH);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const entry = JSON.stringify({
+        eventType: 'entry',
+        timestamp: new Date().toISOString(),
+        symbol, side: signal, price: actualFillPrice, qty,
+        slPrice, tpPrice: settings.tpPct ? (isLong ? actualFillPrice * (1 + (settings.tpPct || 2) / 100) : actualFillPrice * (1 - (settings.tpPct || 2) / 100)) : 0,
+        leverage: 10,
+        isPyramiding,
+        environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+        interval: snapInterval,
+        orderId: orderRes.result?.orderId,
+        candleTs,
+        indicators: entryIndicators ? {
+          ema20: entryIndicators.ema20,
+          ema55: entryIndicators.ema55,
+          rsi: entryIndicators.rsi,
+          macdDif: entryIndicators.dif,
+          macdDea: entryIndicators.dea,
+          deviation: entryIndicators.deviation,
+        } : null,
+        grade: entryGrade,
+        score: entryScore,
+      }) + '\n';
+      fs.appendFileSync(POS_EVENTS_PATH, entry, 'utf-8');
+    } catch (peErr) {
+      console.error('[PosEvent] Failed to write entry:', peErr);
     }
 
     const envLabel = validUrl.includes('demo') ? '[DEMO]' : '[LIVE]';
