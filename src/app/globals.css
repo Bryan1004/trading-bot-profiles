@@ -74,7 +74,9 @@ html, body {
 
 .sidebar.collapsed .sidebar-logo {
   padding: 0;
+  gap: 0;
   justify-content: center;
+  align-items: center;
 }
 
 .logo-text {
@@ -142,8 +144,19 @@ html, body {
   width: 44px;
   height: 44px;
   padding: 0;
+  gap: 0;
   justify-content: center;
+  align-items: center;
+  text-align: center;
   border-radius: 10px;
+}
+
+.sidebar.collapsed .nav-icon {
+  width: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 
 .nav-item:hover {
@@ -220,7 +233,10 @@ html, body {
   width: 44px;
   height: 44px;
   padding: 0;
+  gap: 0;
   justify-content: center;
+  align-items: center;
+  text-align: center;
 }
 
 /* Main content */
