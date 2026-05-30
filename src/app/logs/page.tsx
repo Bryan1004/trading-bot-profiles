@@ -135,7 +135,7 @@ export default function LogsPage() {
             <thead>
               <tr>
                 <th style={{ width: 72, paddingRight: 6 }}>时间</th>
-                <th style={{ width: 'auto', minWidth: 90 }}>交易对</th>
+                <th style={{ width: 72 }}>交易对</th>
                 <th style={{ width: 74 }}>动作</th>
                 <th style={{ width: 60 }}>周期</th>
                 <th style={{ width: 70 }}>类型</th>
