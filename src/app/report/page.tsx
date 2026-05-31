@@ -180,7 +180,7 @@ export default function ReportPage() {
             <input type="date" className="form-input" value={endDate}   onChange={e => setEndDate(e.target.value)}   style={{ padding: '8px 12px', fontSize: 13 }} />
           </div>
           <div style={{ paddingTop: 18 }}>
-            <button className="btn btn-primary" onClick={generate} disabled={loading} style={{ minWidth: 120 }}>
+            <button className="btn btn-primary" onClick={generate} disabled={loading} style={{ minWidth: 120, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
               {loading
                 ? <><span className="spinner" style={{ width: 14, height: 14 }} /> 分析中...</>
                 : '🔍 生成报告'}

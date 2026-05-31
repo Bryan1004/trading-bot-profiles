@@ -259,7 +259,7 @@ export async function generateTradeCardImage(data: CardData): Promise<Buffer> {
 
   const response = new ImageResponse(element, {
     width: 600,
-    height: data.type === 'entry' ? 580 : 520,
+    height: 570,
   });
 
   const arrayBuffer = await response.arrayBuffer();

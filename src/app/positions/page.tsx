@@ -191,7 +191,10 @@ export default function PositionsPage() {
                   const targetTp = isLong ? p.avgPrice + slDist * 2 : p.avgPrice - slDist * 2;
                   return (
                     <tr key={i}>
-                      <td style={{ fontWeight: 600 }}>{p.symbol}</td>
+                      <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                        {p.symbol.replace('USDT', '')}
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>USDT</div>
+                      </td>
                       <td style={{ color: isLong ? 'var(--accent-green)' : 'var(--accent-red)', fontWeight: 600 }}>
                         {isLong ? '▲ 做多' : '▼ 做空'}
                       </td>
@@ -221,7 +224,10 @@ export default function PositionsPage() {
       {/* ── 已平仓历史 ── */}
       <div className="card">
         <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span>已平仓记录与盈亏 ({closedPositions.length} 笔 · {startDate} → {endDate})</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>已平仓记录与盈亏 ({closedPositions.length} 笔 · {startDate} → {endDate})</span>
+            {loading && <span className="spinner" style={{ width: 14, height: 14 }} />}
+          </div>
           {closedPositions.length > 0 && (
             <span style={{
               fontSize: 13, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace',
@@ -235,14 +241,14 @@ export default function PositionsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>平仓时间</th>
-                <th>交易对</th>
-                <th>平仓前方向</th>
-                <th>数量</th>
-                <th>平仓原因</th>
-                <th>开仓均价</th>
-                <th>平仓均价</th>
-                <th>实现盈亏 (USDT)</th>
+                <th style={{ width: 80, paddingRight: 6 }}>平仓时间</th>
+                <th style={{ width: 72 }}>交易对</th>
+                <th style={{ width: 66 }}>方向</th>
+                <th style={{ width: 60 }}>数量</th>
+                <th style={{ width: 72 }}>原因</th>
+                <th style={{ width: 90 }}>开仓均价</th>
+                <th style={{ width: 90 }}>平仓均价</th>
+                <th style={{ width: 110 }}>实现盈亏</th>
               </tr>
             </thead>
             <tbody>
@@ -259,10 +265,17 @@ export default function PositionsPage() {
                   const pnlSign  = p.closedPnl > 0 ? '+' : '';
                   return (
                     <tr key={`${p.orderId}-${i}`}>
-                      <td style={{ color: 'var(--text-secondary)' }}>
-                        {new Date(p.updatedTime).toLocaleString('zh-CN', { hour12: false })}
+                      <td style={{ color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap', paddingRight: 6, overflow: 'hidden' }}>
+                        <div>{new Date(p.updatedTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })}</div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                          {new Date(p.updatedTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })}
+                          <span style={{ fontSize: 9, marginLeft: 1 }}>+8</span>
+                        </div>
                       </td>
-                      <td style={{ fontWeight: 600 }}>{p.symbol}</td>
+                      <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                        {p.symbol.replace('USDT', '')}
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>USDT</div>
+                      </td>
                       <td style={{ color: isLong ? 'var(--accent-green)' : 'var(--accent-red)' }}>
                         {isLong ? '多单' : '空单'}
                       </td>
@@ -291,11 +304,6 @@ export default function PositionsPage() {
             </tbody>
           </table>
         </div>
-        {loading && (
-          <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-            <span className="spinner" style={{ marginRight: 8 }} /> 加载历史中...
-          </div>
-        )}
       </div>
     </>
   );

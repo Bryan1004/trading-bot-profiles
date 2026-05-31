@@ -5,7 +5,7 @@ import crypto from 'crypto';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 
-function readSettings(): Record<string, string> {
+function readSettings(): Record<string, any> {
   try {
     if (!fs.existsSync(SETTINGS_PATH)) return {};
     return JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf-8'));
@@ -47,8 +47,13 @@ export async function GET(req: Request) {
   }
 
   const url     = new URL(req.url);
-  const symbol  = url.searchParams.get('symbol') ?? 'BTCUSDT';
-  
+  const symbol  = url.searchParams.get('symbol') ?? '';
+
+  // ── 无指定币种时，从 settings 获取所有币种 ──
+  const allSymbols: string[] = symbol
+    ? [symbol]
+    : (settings.symbols as string[]) || ['BTCUSDT'];
+
   const endpoints = [
     { url: 'https://api.bybit.com',      label: 'LIVE' },
     { url: 'https://api-demo.bybit.com', label: 'DEMO' },
@@ -59,37 +64,38 @@ export async function GET(req: Request) {
   for (const { url: baseUrl, label } of endpoints) {
     let allList: any[] = [];
     let success = false;
-    
-    try {
-      // Bybit 限制单次查询跨度 7 天。我们循环抓取最近 4 个 7 天（约 28-30 天）
-      const windowMs = 7 * 24 * 60 * 60 * 1000;
-      let endTime = Date.now();
-      
-      for (let i = 0; i < 4; i++) {
-        const startTime = endTime - windowMs + 60000; // 加 1 分钟余量
-        const params: Record<string, string> = {
-          category: 'linear',
-          symbol,
-          limit: '100',
-          startTime: startTime.toString(),
-          endTime: endTime.toString(),
-        };
 
-        const json = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/execution/list', params);
-        
-        if (json.retCode === 0) {
-          success = true;
-          if (json.result?.list) {
-            allList = allList.concat(json.result.list);
+    try {
+      for (const sym of allSymbols) {
+        // Bybit 限制单次查询跨度 7 天。循环抓取最近 4 个 7 天（约 28-30 天）
+        const windowMs = 7 * 24 * 60 * 60 * 1000;
+        let endTime = Date.now();
+
+        for (let i = 0; i < 4; i++) {
+          const startTime = endTime - windowMs + 60000;
+          const params: Record<string, string> = {
+            category: 'linear',
+            symbol: sym,
+            limit: '100',
+            startTime: startTime.toString(),
+            endTime: endTime.toString(),
+          };
+
+          const json = await fetchBybit(baseUrl, apiKey, apiSecret, '/v5/execution/list', params);
+
+          if (json.retCode === 0) {
+            success = true;
+            if (json.result?.list) {
+              allList = allList.concat(json.result.list);
+            }
+            endTime = startTime - 60000;
+          } else if (INVALID_KEY_CODES.has(json.retCode)) {
+            lastError = `${label}: ${json.retMsg}`;
+            break;
+          } else {
+            lastError = `${label}: ${json.retMsg} (${json.retCode})`;
+            break;
           }
-          // 更新下一轮的结束时间为本轮的开始时间
-          endTime = startTime - 60000;
-        } else if (INVALID_KEY_CODES.has(json.retCode)) {
-          lastError = `${label}: ${json.retMsg}`;
-          break; // 跳出时间循环，尝试下一个 endpoint
-        } else {
-          lastError = `${label}: ${json.retMsg} (${json.retCode})`;
-          break;
         }
       }
     } catch (err: any) {
@@ -99,7 +105,7 @@ export async function GET(req: Request) {
 
     if (!success && lastError) continue;
     if (success) {
-      // ── 解析并去重成交记录 ───────────────────────────────────────────────────────────
+      // ── 解析并去重成交记录 ──
       const seen = new Set();
       const trades = allList
         .map(t => ({
@@ -126,7 +132,7 @@ export async function GET(req: Request) {
 
       return NextResponse.json({
         environment: label,
-        symbol,
+        symbol: symbol || 'ALL',
         trades,
       });
     }

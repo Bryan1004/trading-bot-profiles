@@ -4,9 +4,11 @@ import path from 'path';
 import crypto from 'crypto';
 import { fetchKlines, fetchHistoricalKlines, type Exchange } from '@/lib/klines';
 import { generateTradeCardImage, type EntryCardData, type ExitCardData } from '@/lib/trade-card';
+import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
+const POS_EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
 
 function readSettings(): Record<string, any> {
   try {
@@ -64,33 +66,6 @@ function saveSnapshot(snapshot: TradeSnapshot) {
   }
 }
 
-// ── 指标计算函数（与 monitor 一致）──────────────────────────────────────────────
-function computeEMA(data: number[], period: number): number[] {
-  const k = 2 / (period + 1);
-  const out = [data[0]];
-  for (let i = 1; i < data.length; i++) out.push(data[i] * k + out[i - 1] * (1 - k));
-  return out;
-}
-
-function computeRSI(data: number[], period = 14): number[] {
-  const out: number[] = Array(period).fill(50);
-  for (let i = period; i < data.length; i++) {
-    let g = 0, l = 0;
-    for (let j = i - period + 1; j <= i; j++) {
-      const d = data[j] - data[j - 1];
-      d > 0 ? (g += d) : (l -= d);
-    }
-    out.push(100 - 100 / (1 + (l === 0 ? 999 : g / l)));
-  }
-  return out;
-}
-
-function computeMACD(data: number[]) {
-  const dif = computeEMA(data, 12).map((v, i) => v - computeEMA(data, 26)[i]);
-  const dea = computeEMA(dif, 9);
-  return { dif, dea, hist: dif.map((v, i) => v - dea[i]) };
-}
-
 function bybitSign(apiKey: string, apiSecret: string, params: Record<string, any> | string, isPost = false) {
   const timestamp   = Date.now().toString();
   const recvWindow  = '5000';
@@ -118,6 +93,94 @@ async function requestBybit(baseUrl: string, apiKey: string, apiSecret: string, 
   });
   return res.json();
 }
+
+// ── 数量精度工具（按币种从 Bybit 获取 qtyStep） ────────────────────────────────
+const lotSizeCache = new Map<string, { qtyStep: number; minQty: number }>();
+
+async function getLotSize(symbol: string): Promise<{ qtyStep: number; minQty: number }> {
+  const cached = lotSizeCache.get(symbol);
+  if (cached) return cached;
+  try {
+    const res = await fetch(`https://api.bybit.com/v5/market/instruments-info?category=linear&symbol=${symbol}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return { qtyStep: 0.001, minQty: 0.001 };
+    const json = await res.json();
+    if (json.retCode !== 0) return { qtyStep: 0.001, minQty: 0.001 };
+    const lot = json.result?.list?.[0]?.lotSizeFilter;
+    if (!lot) return { qtyStep: 0.001, minQty: 0.001 };
+    const qtyStep = parseFloat(lot.qtyStep) || 0.001;
+    const minQty = parseFloat(lot.minOrderQty) || 0.001;
+    lotSizeCache.set(symbol, { qtyStep, minQty });
+    console.log(`[LotSize] ${symbol}: qtyStep=${qtyStep}, minQty=${minQty}`);
+    return { qtyStep, minQty };
+  } catch {
+    return { qtyStep: 0.001, minQty: 0.001 };
+  }
+}
+
+// ── 熔断检查 ──────────────────────────────────────────────────────────────────
+const CB_MAX_DRAWDOWN = 15;
+const CB_MAX_CONSECUTIVE_LOSS = 3;
+const CB_MAX_DAILY_LOSS = 5;
+const CB_MAX_LEVERAGE = 3;
+const CB_MAX_MONTH_LOSS = 5;
+const DEFAULT_DRAWDOWN_BUFFER = 14.5;
+
+async function checkCircuitBreaker(settings: Record<string, any>): Promise<{ triggered: boolean; reason: string }> {
+  try {
+    const { apiKey, apiSecret } = settings;
+    if (!apiKey || !apiSecret) return { triggered: false, reason: '' };
+    const endpoints = ['https://api.bybit.com', 'https://api-demo.bybit.com'];
+    let validUrl = '';
+    for (const url of endpoints) {
+      try {
+        const bal = await requestBybit(url, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+        if (bal.retCode === 0) { validUrl = url; break; }
+      } catch { /* try next */ }
+    }
+    if (!validUrl) return { triggered: false, reason: '' };
+    const balRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+    const equity = parseFloat(balRes.result?.list?.[0]?.totalEquity || '0');
+    const posRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear' });
+    const openPositions = (posRes.result?.list || []).filter((p: any) => parseFloat(p.size) > 0);
+    let totalPosVal = 0;
+    for (const p of openPositions) totalPosVal += Math.abs(parseFloat(p.size)) * parseFloat(p.markPrice || '0');
+    const pnlRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', { category: 'linear', limit: '10' });
+    const closedTrades = pnlRes.result?.list || [];
+    let peak = settings.peakEquity as number || equity;
+    let needsSave = false;
+    if (!settings.peakEquity) { peak = equity; needsSave = true; }
+    else if (equity > peak) { peak = equity; needsSave = true; }
+    if (needsSave) { settings.peakEquity = peak; writeSettings(settings); }
+    const ddPct = peak > 0 ? ((peak - equity) / peak) * 100 : 0;
+    const todayStart = new Date(); todayStart.setUTCHours(0,0,0,0);
+    const dailyMap = new Map<string, number>();
+    for (const t of closedTrades) {
+      const ts = parseInt(t.createdTime || '0'); if (ts <= 0) continue;
+      const d = new Date(ts); const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
+      dailyMap.set(key, (dailyMap.get(key)||0) + parseFloat(t.closedPnl??t.realisedPnl??'0'));
+    }
+    const sorted = Array.from(dailyMap).sort((a,b)=>b[0].localeCompare(a[0]));
+    let lossDays = 0; for (const [,pnl] of sorted) { if (pnl<0) lossDays++; else break; }
+    let todayPnl = 0;
+    for (const t of closedTrades) if (parseInt(t.createdTime||'0') >= todayStart.getTime()) todayPnl += parseFloat(t.closedPnl??t.realisedPnl??'0');
+    const dailyLossPct = equity > 0 ? (Math.abs(todayPnl)/equity)*100 : 0;
+    const lev = equity > 0 ? totalPosVal/equity : 0;
+    const thirtyAgo = Date.now() - 30*24*60*60*1000;
+    let monthPnl = 0;
+    for (const t of closedTrades) if (parseInt(t.createdTime||'0') >= thirtyAgo) monthPnl += parseFloat(t.closedPnl??t.realisedPnl??'0');
+    const monthLossPct = equity > 0 ? (Math.abs(monthPnl)/equity)*100 : 0;
+    const r: string[] = [];
+    if (ddPct >= CB_MAX_DRAWDOWN) r.push(`回撤 ${ddPct.toFixed(2)}% 超过 ${CB_MAX_DRAWDOWN}%`);
+    if (lossDays >= CB_MAX_CONSECUTIVE_LOSS) r.push(`连续 ${lossDays} 天亏损`);
+    if (todayPnl < 0 && dailyLossPct >= CB_MAX_DAILY_LOSS) r.push(`今日亏损 ${dailyLossPct.toFixed(2)}% 超过 ${CB_MAX_DAILY_LOSS}%`);
+    if (lev >= CB_MAX_LEVERAGE) r.push(`杠杆 ${lev.toFixed(2)}x 超过 ${CB_MAX_LEVERAGE}x`);
+    if (monthPnl < 0 && monthLossPct >= CB_MAX_MONTH_LOSS) r.push(`30天亏损 ${monthLossPct.toFixed(2)}% 超过 ${CB_MAX_MONTH_LOSS}%`);
+    return { triggered: r.length > 0, reason: r.join('; ') };
+  } catch { return { triggered: false, reason: '' }; }
+}
+// ──────────────────────────────────────────────────────────────────────────────
 
 async function sendTelegram(token: string, chatId: string, msg: string) {
   try {
@@ -166,9 +229,9 @@ export async function POST(req: Request) {
     const { apiKey, apiSecret, riskPct = 1, slPct = 2, tgToken, tgChatId } = settings;
     if (!apiKey || !apiSecret) return NextResponse.json({ error: 'No API Key' }, { status: 400 });
 
-    // ── 0. Server-side idempotency check (prevents double-exec from cloud + local) ──
+    // ── 0. Server-side idempotency check (per-symbol, prevents double-exec from cloud + local) ──
     const candleTs = body.candleTs as number; // Unix timestamp of the current candle
-    if (candleTs && settings.lastExecCandle === candleTs) {
+    if (candleTs && settings.lastExecCandle?.[symbol] === candleTs) {
       return NextResponse.json({ ignored: true, reason: `K线 ${candleTs} 本周期信号已执行，跳过重复下单` });
     }
 
@@ -182,6 +245,36 @@ export async function POST(req: Request) {
       } catch {}
     }
     if (!validUrl) return NextResponse.json({ error: 'Invalid API Key' }, { status: 400 });
+
+    // ── 0.5 Circuit Breaker Check ──
+    const cb = await checkCircuitBreaker(settings);
+    if (cb.triggered) {
+      console.warn(`[CircuitBreaker] 熔断已触发: ${cb.reason}`);
+      if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `🔥 TradingBot 熔断触发! 跳过信号执行。\\n原因: ${cb.reason}`);
+      return NextResponse.json({ rejected: true, reason: `熔断已触发: ${cb.reason}`, circuitBreaker: true });
+    }
+    // ── 0.6 Drawdown Buffer Check (soft — block new opens only) ──
+    try {
+      const bufferPct = settings.drawdownBufferPct ?? DEFAULT_DRAWDOWN_BUFFER;
+      if (bufferPct > 0) {
+        const peakEq = settings.peakEquity as number || 0;
+        if (peakEq > 0) {
+          // Fetch current equity for buffer check
+          const bufBal = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+          const currentEq = parseFloat(bufBal.result?.list?.[0]?.totalEquity || '0');
+          const currentDD = peakEq > 0 ? ((peakEq - currentEq) / peakEq) * 100 : 0;
+          if (currentDD >= bufferPct) {
+            const msg = `回撤 ${currentDD.toFixed(2)}% 达到缓冲线 ${bufferPct}%，禁止开新仓 (剩 ${Math.max(0, (bufferPct - currentDD)).toFixed(2)}% 至硬熔断)`;
+            console.warn(`[DrawdownBuffer] ${msg}`);
+            if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `⚠️ 回撤缓冲拦截! ${msg}`);
+            return NextResponse.json({ rejected: true, reason: msg, bufferTriggered: true });
+          }
+        }
+      }
+    } catch (e) {
+      console.error('[DrawdownBuffer] Check failed, proceeding:', e);
+    }
+    // ──────────────────────────────────────────────────────────────────────────
 
     // 2. Check current position & Handle Reversals
     const posRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear', symbol });
@@ -216,9 +309,10 @@ export async function POST(req: Request) {
         // 发送离场分析图片到 TG
         if (tgToken && tgChatId) {
           try {
+            const actualClosePrice = parseFloat(closeRes.result?.avgPrice) || price;
             const snapInterval = intervalStr !== '未知' ? intervalStr : '4h';
             const exchange: Exchange = settings.exchange || 'bybit';
-            const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 200 });
+            const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 500 });
             const avgEntryPrice = parseFloat(openPos.avgPrice || '0');
             const closedPnl = parseFloat(openPos.unrealisedPnl || '0');
             const posQty = parseFloat(openPos.size || '0');
@@ -242,7 +336,7 @@ export async function POST(req: Request) {
                 interval: snapInterval,
                 side: currentSide as 'LONG' | 'SHORT',
                 entryPrice: avgEntryPrice,
-                exitPrice: price,
+                exitPrice: actualClosePrice,
                 qty: posQty,
                 pnl: closedPnl,
                 pnlPct,
@@ -297,35 +391,141 @@ export async function POST(req: Request) {
     const totalEquity = parseFloat(balRes.result?.list?.[0]?.totalEquity || '0');
     if (totalEquity <= 0) return NextResponse.json({ error: 'Insufficient balance' }, { status: 400 });
 
+    // ── 3.5 Total Risk Cap Check ──
+    const totalRiskCap = settings.totalRiskCap ?? 3;
+    if (totalRiskCap > 0) {
+      try {
+        // Get ALL open positions (no symbol filter) to calculate total used risk
+        const allPosRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear' });
+        if (allPosRes.retCode === 0) {
+          const allPositions = allPosRes.result?.list || [];
+          const openPositions = allPositions.filter((p: any) => parseFloat(p.size) > 0);
+
+          let totalPositionValue = 0;
+          for (const pos of openPositions) {
+            const size = Math.abs(parseFloat(pos.size));
+            const markPrice = parseFloat(pos.markPrice || '0');
+            totalPositionValue += size * markPrice;
+          }
+
+          const usedRiskPct = totalEquity > 0 ? (totalPositionValue / totalEquity) * 100 : 0;
+
+          console.log(`[RiskCap] totalEquity=${totalEquity.toFixed(2)}, totalPosValue=${totalPositionValue.toFixed(2)}, usedRisk=${usedRiskPct.toFixed(2)}%, cap=${totalRiskCap}%`);
+
+          if (usedRiskPct >= totalRiskCap) {
+            console.warn(`[RiskCap] 总风险已达上限 ${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%，跳过执行`);
+            return NextResponse.json({ rejected: true, reason: `总风险已达上限 (${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%)` });
+          }
+        }
+      } catch (e) {
+        console.error('[RiskCap] Failed to check total risk, proceeding anyway:', e);
+      }
+    }
+
     // 4. Calculate Risk & Qty
     const riskAmount = totalEquity * (riskPct / 100);
     const isLong = signal === 'LONG';
     
-    // 如果是加仓，依然基于新价格和比例计算追加份量与新止损线
-    // Bybit V5 会自动将此止损合并应用到您的整个多头/空头仓位上！
-    const slPrice = isLong ? price * (1 - slPct / 100) : price * (1 + slPct / 100);
-    const slDist = Math.abs(price - slPrice);
-    let qty = riskAmount / slDist;
+    let slPrice: number;
+    let slDist: number;
+    let qty: number;
+
+    if (isPyramiding && openPos) {
+      // ── 加仓：预估均价 → 算真实止损距离 → 算数量 ──
+      const oldAvg = parseFloat(openPos.avgPrice || '0');
+      const oldQty = parseFloat(openPos.size || '0');
+
+      // 第一轮近似：用当前价 × slPct 算出粗略数量
+      const approxQty = riskAmount / (price * slPct / 100);
+
+      // 用粗略数量预估加仓后的均价
+      const estAvg = (oldAvg * oldQty + price * approxQty) / (oldQty + approxQty);
+
+      // 用预估均价算出真实止损位和止损距离
+      slPrice = isLong ? estAvg * (1 - slPct / 100) : estAvg * (1 + slPct / 100);
+      slDist = Math.abs(price - slPrice);
+
+      // 用真实止损距离算最终加仓数量
+      qty = riskAmount / slDist;
+    } else {
+      // ── 首次建仓：直接用当前价算 ──
+      slPrice = isLong ? price * (1 - slPct / 100) : price * (1 + slPct / 100);
+      slDist = Math.abs(price - slPrice);
+      qty = riskAmount / slDist;
+    }
     
-    // BTC typical rounding (Bybit requires 3 decimals for BTCUSDT)
-    qty = Math.floor(qty * 1000) / 1000;
-    if (qty <= 0.001) qty = 0.001; // Fallback to minimum
+    // ── 按币种精度格式化数量 ──
+    const { qtyStep, minQty } = await getLotSize(symbol);
+    qty = Math.floor(qty / qtyStep) * qtyStep;
+    if (qty < minQty) qty = minQty;
     
     // 5. Place Order
-    const orderRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+    // 加仓时不在下单时附带止损（后续按均价重新计算），首次建仓直接带止损
+    const orderParams: any = {
       category: 'linear',
       symbol,
       side: isLong ? 'Buy' : 'Sell',
       orderType: 'Market',
       qty: qty.toString(),
-      stopLoss: slPrice.toFixed(2), // 提交新止损
       timeInForce: 'IOC',
       orderLinkId: `TB_NEW_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
-    });
+    };
+    if (!isPyramiding) {
+      orderParams.stopLoss = slPrice.toFixed(2); // 首次建仓：直接带止损
+    }
+
+    const orderRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', orderParams);
 
     if (orderRes.retCode !== 0) {
+      // ── 记录执行失败到持久日志（供 data fetcher / 每日报告读取） ──
+      try {
+        const failLogPath = path.join(process.cwd(), 'config', 'execution_failures.jsonl');
+        const dir = path.dirname(failLogPath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const entry = JSON.stringify({
+          timestamp: new Date().toISOString(),
+          symbol, signal, price, interval: intervalStr,
+          error: orderRes.retMsg,
+          qty: orderParams.qty,
+          equity: totalEquity,
+        }) + '\n';
+        fs.appendFileSync(failLogPath, entry, 'utf-8');
+      } catch (logErr) {
+        console.error('[Execute] Failed to write failure log:', logErr);
+      }
       if (tgToken && tgChatId) await sendTelegram(tgToken, tgChatId, `❌ TradingBot 自动${isPyramiding ? '加仓' : '建仓'}失败: \n${orderRes.retMsg}`);
       return NextResponse.json({ error: orderRes.retMsg }, { status: 400 });
+    }
+
+    // 从 Bybit 返回值取实际成交均价（不是 K线收盘价）
+    const actualFillPrice = parseFloat(orderRes.result?.avgPrice) || price;
+
+    // 5.1 加仓后：重新获取仓位均价，按均价设置整体止损
+    if (isPyramiding) {
+      try {
+        const newPosRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear', symbol });
+        const newPos = (newPosRes.result?.list || []).find((p: any) => parseFloat(p.size) > 0);
+        if (newPos) {
+          const newAvgPrice = parseFloat(newPos.avgPrice || '0');
+          // 基于合并后的均价重新计算止损位
+          slPrice = isLong ? newAvgPrice * (1 - slPct / 100) : newAvgPrice * (1 + slPct / 100);
+          
+          // 通过 trading-stop API 设置整体仓位止损
+          const slRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
+            category: 'linear',
+            symbol,
+            stopLoss: slPrice.toFixed(2),
+            positionIdx: 0
+          });
+          if (slRes.retCode === 0) {
+            console.log(`[Pyramid SL] 加仓后按均价 $${newAvgPrice.toFixed(2)} 重设止损 → $${slPrice.toFixed(2)}`);
+          } else {
+            console.error(`[Pyramid SL] 设置止损失败: ${slRes.retMsg}`);
+          }
+        }
+      } catch (e) {
+        console.error('[Pyramid SL] 重设止损异常:', e);
+      }
     }
 
     // 6. Setup Partial TP & Trailing Stop
@@ -369,7 +569,8 @@ export async function POST(req: Request) {
     }
 
     // 7. Persist execution lock & Notify
-    writeSettings({ ...settings, lastExecCandle: candleTs || 0 });
+    const updatedLastExec = { ...(settings.lastExecCandle || {}), [symbol]: candleTs || 0 };
+    writeSettings({ ...settings, lastExecCandle: updatedLastExec });
 
     // 8. 获取指标数据（用于快照保存 + TG 通知图片）
     const snapInterval = intervalStr !== '未知' ? intervalStr : '4h';
@@ -380,7 +581,7 @@ export async function POST(req: Request) {
     let entryGrade = 'N/A';
 
     try {
-      const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 200 });
+      const klines = await fetchKlines(exchange, symbol, snapInterval, { limit: 500 });
       if (klines.length > 0) {
         const closes: number[] = klines.map(k => k[4]);
         const last = closes.length - 1;
@@ -397,7 +598,7 @@ export async function POST(req: Request) {
           orderId: orderRes.result?.orderId,
           symbol,
           side: signal,
-          price,
+          price: actualFillPrice,
           ema20: e20Arr[last],
           ema55: e55Arr[last],
           rsi: rsiArr[last],
@@ -424,6 +625,37 @@ export async function POST(req: Request) {
       console.error('[Snapshot] Failed to capture entry indicators:', e);
     }
 
+    // ── 写入仓位事件（开仓） ──
+    try {
+      const dir = path.dirname(POS_EVENTS_PATH);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const entry = JSON.stringify({
+        eventType: 'entry',
+        timestamp: new Date().toISOString(),
+        symbol, side: signal, price: actualFillPrice, qty,
+        slPrice, tpPrice: settings.tpPct ? (isLong ? actualFillPrice * (1 + (settings.tpPct || 2) / 100) : actualFillPrice * (1 - (settings.tpPct || 2) / 100)) : 0,
+        leverage: 10,
+        isPyramiding,
+        environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+        interval: snapInterval,
+        orderId: orderRes.result?.orderId,
+        candleTs,
+        indicators: entryIndicators ? {
+          ema20: entryIndicators.ema20,
+          ema55: entryIndicators.ema55,
+          rsi: entryIndicators.rsi,
+          macdDif: entryIndicators.dif,
+          macdDea: entryIndicators.dea,
+          deviation: entryIndicators.deviation,
+        } : null,
+        grade: entryGrade,
+        score: entryScore,
+      }) + '\n';
+      fs.appendFileSync(POS_EVENTS_PATH, entry, 'utf-8');
+    } catch (peErr) {
+      console.error('[PosEvent] Failed to write entry:', peErr);
+    }
+
     const envLabel = validUrl.includes('demo') ? '[DEMO]' : '[LIVE]';
     const actionLabel = isPyramiding ? '自动金字塔顺势加仓' : '自动建仓';
 
@@ -436,7 +668,7 @@ export async function POST(req: Request) {
             symbol,
             interval: snapInterval,
             side: signal as 'LONG' | 'SHORT',
-            price,
+            price: actualFillPrice,
             qty,
             slPrice,
             tpPrice,
@@ -455,15 +687,15 @@ export async function POST(req: Request) {
           };
 
           const imageBuffer = await generateTradeCardImage(cardData);
-          const caption = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n${isLong ? '🟢 做多' : '🔴 做空'} | $${price} | ${qty} ${symbol}${tpMsg}`;
+          const caption = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n${isLong ? '🟢 做多' : '🔴 做空'} | $${actualFillPrice} | ${qty} ${symbol}${tpMsg}`;
           await sendTelegramPhoto(tgToken, tgChatId, imageBuffer, caption);
         } else {
-          const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 信号触发价: $${price}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
+          const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 入场价: $${actualFillPrice}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
           await sendTelegram(tgToken, tgChatId, msg);
         }
       } catch (e) {
         console.error('[TG Card] Failed to generate image, falling back to text:', e);
-        const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 信号触发价: $${price}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
+        const msg = `🚀 ${envLabel} TradingBot ${actionLabel}成功!\n\n🔹 交易方向: ${isLong ? '🟢 做多 (LONG)' : '🔴 做空 (SHORT)'}\n💲 入场价: $${actualFillPrice}\n📦 ${isPyramiding ? '追加' : '购买'}数量: ${qty} ${symbol}\n🛑 新硬止损线: $${slPrice.toFixed(2)}${tpMsg}\n💰 当前总资金: $${totalEquity.toFixed(2)}`;
         await sendTelegram(tgToken, tgChatId, msg);
       }
     } else {

@@ -22,14 +22,17 @@ export default function LogsPage() {
   const [trades, setTrades] = useState<Trade[]>(globalCache.logsTrades || []);
   const [loading, setLoading] = useState(!globalCache.logsLoaded);
   const [error, setError] = useState('');
-  const [symbol] = useState('BTCUSDT'); 
+  const [symbol, setSymbol] = useState(''); // '' means all symbols
+  const [symbols, setSymbols] = useState<string[]>([]);
   const [limit, setLimit] = useState(100);
   const [hasMore, setHasMore] = useState(false);
+  const [showFunding, setShowFunding] = useState(false); // default: hide funding fees
 
   const fetchLogs = useCallback(async (currentLimit: number) => {
     if (!globalCache.logsLoaded) setLoading(true);
     try {
-      const res = await fetch(`/api/trades?symbol=${symbol}&limit=${currentLimit}`);
+      const params = symbol ? `?symbol=${symbol}&limit=${currentLimit}` : `?limit=${currentLimit}`;
+      const res = await fetch(`/api/trades${params}`);
       const json = await res.json();
       if (json.error) {
         setError(json.error);
@@ -53,11 +56,29 @@ export default function LogsPage() {
 
   useEffect(() => {
     fetchLogs(limit);
+    // Load symbols list from cache or settings
+    if (globalCache.dashboardSymbols) {
+      setSymbols(globalCache.dashboardSymbols);
+    } else if (!globalCache.logsSettingsLoaded) {
+      fetch('/api/settings')
+        .then(r => r.json())
+        .then(data => {
+          if (Array.isArray(data.symbols) && data.symbols.length > 0) {
+            setSymbols(data.symbols);
+            globalCache.dashboardSymbols = data.symbols;
+          }
+          globalCache.logsSettingsLoaded = true;
+        })
+        .catch(() => {});
+    }
   }, [fetchLogs, limit]);
 
   const loadMore = () => {
     setLimit(prev => prev + 100);
   };
+
+  // Filter: optionally hide funding fees
+  const filteredTrades = showFunding ? trades : trades.filter(t => t.execType !== 'Funding' && t.execType !== 'Settle');
 
   return (
     <>
@@ -74,8 +95,33 @@ export default function LogsPage() {
       </div>
 
       <div className="card">
-        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-           <span>{symbol} 执行记录 (当前显示 {trades.length} 笔)</span>
+        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+             <select
+               value={symbol}
+               onChange={e => { setSymbol(e.target.value); setLimit(100); }}
+              style={{
+                fontSize: 12, padding: '7px 24px 7px 8px', borderRadius: 4,
+                lineHeight: 1.2,
+                border: '1px solid var(--border)', background: 'var(--bg-secondary)',
+                color: 'var(--text-primary)', fontWeight: 600, cursor: 'pointer',
+                appearance: 'none',
+                backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'10\' height=\'10\' fill=\'none\' stroke=\'%237a8499\' stroke-width=\'2\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Cpath d=\'m3 4 3 3 3-3\'/%3E%3C/svg%3E")',
+                backgroundRepeat: 'no-repeat',
+                backgroundPosition: 'right 8px center',
+              }}
+             >
+               <option value="">全部币种</option>
+               {symbols.map(s => (
+                 <option key={s} value={s}>{s.replace('USDT', '')}</option>
+               ))}
+             </select>
+             <span>{symbol || '全部'} 执行记录 (当前显示 {filteredTrades.length} 笔)</span>
+           </div>
+           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer', userSelect: 'none' }}>
+             <input type="checkbox" checked={showFunding} onChange={e => setShowFunding(e.target.checked)} style={{ accentColor: 'var(--accent-blue)' }} />
+             <span>显示资金费用</span>
+           </label>
         </div>
 
         {error && (
@@ -88,26 +134,26 @@ export default function LogsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>时间</th>
-                <th>动作</th>
-                <th>来源</th>
-                <th>K线周期</th>
-                <th>类型</th>
-                <th>成交均价</th>
-                <th>数量</th>
-                <th>成交额</th>
-                <th>手续费方</th>
+                <th style={{ width: 72, paddingRight: 6 }}>时间</th>
+                <th style={{ width: 72 }}>交易对</th>
+                <th style={{ width: 74 }}>动作</th>
+                <th style={{ width: 60 }}>周期</th>
+                <th style={{ width: 70 }}>类型</th>
+                <th style={{ width: 90 }}>入场价</th>
+                <th style={{ width: 60 }}>数量</th>
+                <th style={{ width: 90 }}>成交额</th>
+                <th style={{ width: 60 }}>费方</th>
               </tr>
             </thead>
             <tbody>
-              {trades.length === 0 && !loading && !error ? (
+              {filteredTrades.length === 0 && !loading && !error ? (
                 <tr>
                   <td colSpan={9} style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
                     暂无由于此策略产生的成交记录，或者 API 未配置正确
                   </td>
                 </tr>
               ) : (
-                trades.map((t) => {
+                filteredTrades.map((t) => {
                   const isBuy = t.side === 'Buy';
                   const isClose = t.closedSize > 0;
                   const isFunding = t.execType === 'Funding' || t.execType === 'Settle';
@@ -115,14 +161,24 @@ export default function LogsPage() {
                   
                   return (
                     <tr key={t.execId}>
-                      <td style={{ color: 'var(--text-secondary)' }}>
-                        {new Date(t.execTime).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })} <span style={{fontSize: 10, color: 'var(--text-muted)'}}>UTC</span>
+                      <td style={{ color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap', paddingRight: 6, overflow: 'hidden' }}>
+                        <div>{new Date(t.execTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })}</div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                          {new Date(t.execTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })}
+                          <span style={{ fontSize: 9, marginLeft: 1 }}>+8</span>
+                        </div>
                       </td>
-                      <td style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                        {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
+                      <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                        {t.symbol.replace('USDT', '')}
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>USDT</div>
                       </td>
-                      <td style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-                        {t.orderLinkId?.includes('_SVR_') ? '☁️ 云端' : t.orderLinkId?.includes('_LOC_') ? '💻 本地' : '📱 手动/其他'}
+                      <td>
+                        <div style={{ fontWeight: 600, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                          {isFunding ? '⚙️ 系统' : isBuy ? '▲ 买入' : '▼ 卖出'}
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2, fontWeight: 400 }}>
+                          {t.orderLinkId?.includes('_SVR_') ? '☁️ 云端' : t.orderLinkId?.includes('_LOC_') ? '💻 本地' : '📱 手动/其他'}
+                        </div>
                       </td>
                       <td style={{ color: 'var(--text-secondary)', fontSize: 13, fontWeight: 500 }}>
                         {(() => {
@@ -165,7 +221,7 @@ export default function LogsPage() {
           </div>
         )}
         
-        {loading && trades.length > 0 && (
+        {loading && filteredTrades.length > 0 && (
           <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)' }}>
             <span className="spinner" style={{ marginRight: 8 }} /> 加载中...
           </div>

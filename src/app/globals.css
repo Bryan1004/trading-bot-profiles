@@ -74,7 +74,9 @@ html, body {
 
 .sidebar.collapsed .sidebar-logo {
   padding: 0;
+  gap: 0;
   justify-content: center;
+  align-items: center;
 }
 
 .logo-text {
@@ -142,8 +144,19 @@ html, body {
   width: 44px;
   height: 44px;
   padding: 0;
+  gap: 0;
   justify-content: center;
+  align-items: center;
+  text-align: center;
   border-radius: 10px;
+}
+
+.sidebar.collapsed .nav-icon {
+  width: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 
 .nav-item:hover {
@@ -168,7 +181,7 @@ html, body {
 
 .nav-label {
   white-space: nowrap;
-  transition: opacity 0.2s, width 0.3s, margin 0.3s, transform 0.2s;
+  transition: opacity 0.15s ease 0.25s, visibility 0s 0.25s;
   overflow: hidden;
   display: inline-block;
 }
@@ -177,8 +190,9 @@ html, body {
   opacity: 0;
   width: 0;
   margin-left: 0;
-  transform: translateX(-10px);
+  visibility: hidden;
   pointer-events: none;
+  transition: opacity 0.08s ease, visibility 0s;
 }
 
 
@@ -219,7 +233,10 @@ html, body {
   width: 44px;
   height: 44px;
   padding: 0;
+  gap: 0;
   justify-content: center;
+  align-items: center;
+  text-align: center;
 }
 
 /* Main content */
@@ -513,7 +530,25 @@ html, body {
   background: var(--bg-card);
 }
 
-/* Date input calendar icon styling */
+/* Date input — iOS Safari / WebKit normalization */
+input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+}
+
+input[type="date"]::-webkit-date-and-time-value {
+  margin: 0;
+  padding: 0;
+  display: block;
+  min-height: 1.5em;
+  line-height: 1.5;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+}
+
 input[type="date"]::-webkit-calendar-picker-indicator {
   filter: invert(0.6);
   cursor: pointer;
@@ -806,7 +841,16 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 
 /* Responsive adjustments */
 /* Responsive adjustments */
-@media (max-width: 768px) {
+/* ── Tablet (iPad portrait 768–1023px) ── */
+/* React initialises sidebar as collapsed on this range (see Sidebar.tsx). */
+/* This block just ensures it never overflows if JS is slow / hydrating. */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .sidebar:not(.collapsed) {
+    max-width: 220px;
+  }
+}
+
+@media (max-width: 767px) {
   .app-layout {
     flex-direction: column;
     height: auto;
