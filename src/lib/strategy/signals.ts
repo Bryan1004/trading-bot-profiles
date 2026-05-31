@@ -1,17 +1,20 @@
 /**
  * 共享信号计算模块 — 唯一信号判定源
  *
- * 所有策略/回测/前端/后端统一调用此模块，
- * 消除 page.tsx / monitor / signal-overview / backtest 四处重复逻辑。
+ * 所有策略/回测/前端/后端统一调用此模块。
  *
- * 策略规则（与回测一致）：
- *   做多信号：EMA20 > EMA55（多头排列）+ MACD 金叉（DIF > DEA）
- *   做空信号：EMA20 < EMA55（空头排列）+ MACD 死叉（DIF < DEA）
- *   无信号：以上条件不满足
- *   安全过滤：偏离度 ≤ 1.5% + RSI 不极端
+ * 提供两种模式：
+ *   1. computeSignal()  — Monitor/Overview 用，只看最后一根K线的持续状态
+ *   2. computeSignalAt() — 回测用，逐 bar 判定，要求 MACD 交叉(Crossover)
+ *
+ * 两者共享相同的过滤条件（偏离度、RSI），确保信号判定逻辑完全一致。
+ *
+ * 策略规则：
+ *   做多信号：EMA快 > EMA慢 + MACD多头 + 偏离度 ≤ X% + RSI < 超买
+ *   做空信号：EMA快 < EMA慢 + MACD空头 + 偏离度 ≤ X% + RSI > 超卖
  */
 
-import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
+import { computeEMA, computeRSI, computeMACD, computeADX, isMACDGoldenCross, isMACDDeathCross } from '@/lib/indicators';
 
 // ── 类型定义 ──────────────────────────────────────────────────────────────────
 
@@ -49,8 +52,9 @@ export interface SignalResult {
 // ── 信号策略配置 ──────────────────────────────────────────────────────────────
 
 export interface SignalConfig {
-  /** EMA 周期 */
+  /** EMA 快线周期 */
   emaFast: number;
+  /** EMA 慢线周期 */
   emaSlow: number;
   /** 防追高：最大偏离度（%） */
   maxDeviationPct: number;
@@ -58,6 +62,10 @@ export interface SignalConfig {
   rsiOverbought: number;
   /** RSI 超卖阈值 */
   rsiOversold: number;
+  /** ADX 周期（回测用） */
+  adxPeriod?: number;
+  /** ADX 最低阈值（回测用，0=不检查） */
+  adxMin?: number;
 }
 
 export const DEFAULT_SIGNAL_CONFIG: SignalConfig = {
@@ -66,14 +74,135 @@ export const DEFAULT_SIGNAL_CONFIG: SignalConfig = {
   maxDeviationPct: 1.5,
   rsiOverbought: 65,
   rsiOversold: 35,
+  adxPeriod: 14,
+  adxMin: 20,
 };
 
-// ── 核心信号函数 ──────────────────────────────────────────────────────────────
+// ── 预计算指标缓存（供回测逐 bar 调用） ───────────────────────────────────────
+
+export interface PrecomputedIndicators {
+  closes: number[];
+  highs: number[];
+  lows: number[];
+  ema20: number[];
+  ema55: number[];
+  rsi: number[];
+  dif: number[];
+  dea: number[];
+  hist: number[];
+  adx: number[];
+}
 
 /**
- * 从 K 线数据计算信号
+ * 预计算所有指标（回测开始前调用一次）
+ */
+export function precomputeIndicators(
+  klines: number[][],
+  config: SignalConfig = DEFAULT_SIGNAL_CONFIG,
+): PrecomputedIndicators {
+  const closes = klines.map(k => k[4]);
+  const highs  = klines.map(k => k[2]);
+  const lows   = klines.map(k => k[3]);
+
+  const ema20 = computeEMA(closes, config.emaFast);
+  const ema55 = computeEMA(closes, config.emaSlow);
+  const rsi   = computeRSI(closes);
+  const { dif, dea, hist } = computeMACD(closes);
+  const adx = computeADX(highs, lows, closes, config.adxPeriod || 14);
+
+  return { closes, highs, lows, ema20, ema55, rsi, dif, dea, hist, adx };
+}
+
+// ── 逐 Bar 信号判定（回测专用） ───────────────────────────────────────────────
+
+export interface SignalAtResult {
+  signal: Signal;
+  /** 持续状态信号（加仓判定用）：不要求交叉，只要趋势+MACD状态一致 */
+  continuousSignal: Signal;
+  /** 是否出现 MACD 交叉 */
+  macdCrossUp: boolean;
+  macdCrossDown: boolean;
+  // 指标值
+  price: number;
+  ema20: number;
+  ema55: number;
+  rsi: number;
+  macdDif: number;
+  macdDea: number;
+  deviationPct: number;
+  adx: number;
+  bullTrend: boolean;
+  bearTrend: boolean;
+}
+
+/**
+ * 在预计算指标上，对第 i 根 K 线计算信号
+ * 
+ * 入场信号：需要 MACD 交叉 + EMA 趋势 + 偏离度 + RSI + ADX
+ * 持续信号：只需要 EMA 趋势 + MACD 状态（用于加仓判定）
+ */
+export function computeSignalAt(
+  ind: PrecomputedIndicators,
+  i: number,
+  config: SignalConfig = DEFAULT_SIGNAL_CONFIG,
+): SignalAtResult {
+  const price = ind.closes[i];
+  const ema20 = ind.ema20[i];
+  const ema55 = ind.ema55[i];
+  const rsi   = ind.rsi[i];
+  const macdDif = ind.dif[i];
+  const macdDea = ind.dea[i];
+  const adx   = ind.adx[i];
+
+  const bullTrend = ema20 > ema55;
+  const bearTrend = ema20 < ema55;
+
+  const macdCrossUp   = isMACDGoldenCross(ind.dif, ind.dea, i);
+  const macdCrossDown = isMACDDeathCross(ind.dif, ind.dea, i);
+
+  const macdBullish = macdDif > macdDea;
+  const macdBearish = macdDif < macdDea;
+
+  const deviationPct  = ema20 > 0 ? (Math.abs(price - ema20) / ema20) * 100 : 0;
+  const safeDeviation = deviationPct <= config.maxDeviationPct;
+  const rsiSafeForLong  = rsi < config.rsiOverbought;
+  const rsiSafeForShort = rsi > config.rsiOversold;
+  const adxOk = (config.adxMin || 0) <= 0 || adx >= (config.adxMin || 0);
+
+  // ── 入场信号（需要交叉 + 全部过滤通过）──
+  let signal: Signal = 'NONE';
+  if (bullTrend && macdCrossUp && safeDeviation && rsiSafeForLong && adxOk) {
+    signal = 'LONG';
+  } else if (bearTrend && macdCrossDown && safeDeviation && rsiSafeForShort && adxOk) {
+    signal = 'SHORT';
+  }
+
+  // ── 持续状态信号（加仓/反转判定用，不要求交叉）──
+  let continuousSignal: Signal = 'NONE';
+  if (bullTrend && macdBullish && safeDeviation && rsiSafeForLong && adxOk) {
+    continuousSignal = 'LONG';
+  } else if (bearTrend && macdBearish && safeDeviation && rsiSafeForShort && adxOk) {
+    continuousSignal = 'SHORT';
+  }
+
+  return {
+    signal, continuousSignal,
+    macdCrossUp, macdCrossDown,
+    price, ema20, ema55, rsi, macdDif, macdDea, deviationPct, adx,
+    bullTrend, bearTrend,
+  };
+}
+
+// ── Monitor/Overview 用：只看最后一根K线（向后兼容） ────────────────────────────
+
+/**
+ * 从 K 线数据计算信号（Monitor/Overview 用）
+ * 
+ * 检查最后一根 K 线的 MACD **持续状态**（DIF > DEA），不要求交叉。
+ * 因为 monitor 是轮询模式，信号可能在任何时刻被检测到。
+ * 
  * @param klines 每行 [time, open, high, low, close, volume]
- * @param config 可选策略参数（默认值见 DEFAULT_SIGNAL_CONFIG）
+ * @param config 可选策略参数
  */
 export function computeSignal(
   klines: number[][],

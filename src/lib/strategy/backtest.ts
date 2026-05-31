@@ -1,16 +1,17 @@
 /**
- * 统一回测引擎 v2
+ * 统一回测引擎 v3
  *
- * 完全对齐实盘执行逻辑 (/api/execute)，包含：
- * - 金字塔加仓（盈利中 + 同方向信号 + 距均价 > 0.5%）
- * - 信号反转平仓 + 反手开仓
- * - 部分止盈（TP）后启动移动止损（Trailing Stop）
- * - 移动止损需 activePrice 触发（与 Bybit 行为一致）
- * - ATR 动态止损（可选）
- * - ADX 趋势强度过滤 + 成交量确认
+ * 信号判定完全由 signals.ts 的 computeSignalAt() 提供（唯一信号源）
+ * 仓位管理完全对齐实盘 /api/execute 逻辑
+ *
+ * 统一后的信号条件：
+ *   开仓：MACD 交叉 + EMA 排列 + 偏离度 ≤ 1.5% + RSI 安全 + ADX ≥ 20
+ *   加仓：MACD 交叉 + 持续状态 + 盈利 + 距均价 > 0.5%
+ *   反转：持仓方向与持续信号相反 + MACD 交叉
  */
 
-import { computeEMA, computeRSI, computeMACD, computeADX, isMACDGoldenCross, isMACDDeathCross, computeATR } from '@/lib/indicators';
+import { computeATR } from '@/lib/indicators';
+import { precomputeIndicators, computeSignalAt, type SignalConfig, type PrecomputedIndicators, DEFAULT_SIGNAL_CONFIG } from '@/lib/strategy/signals';
 import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/components/BacktestCharts';
 
 // ── 类型定义 ──────────────────────────────────────────────────────────────────
@@ -33,8 +34,8 @@ export interface BacktestParams {
   adxMin: number;
   useAtrSl: boolean;       // true: ATR动态止损, false: 固定%
   atrMult: number;          // ATR倍数（如 2 = 2x ATR）
-  useVolume: boolean;       // 成交量确认
-  volThreshold: number;     // 成交量倍数阈值（如 1.2 = 需大于平均量的120%）
+  useVolume: boolean;       // 成交量确认（额外过滤）
+  volThreshold: number;     // 成交量倍数阈值
   startTime?: string;      // "日期范围" 模式使用 (YYYY-MM-DD)
   endTime?: string;        // "日期范围" 模式使用 (YYYY-MM-DD)
 }
@@ -90,19 +91,19 @@ export const DEFAULT_PARAMS: BacktestParams = {
 
 interface Position {
   side: 'LONG' | 'SHORT';
-  avgPrice: number;        // 持仓均价（加仓后重新计算）
-  qty: number;             // 总数量
-  sl: number;              // 止损价（加仓后基于新均价重算）
-  entryTs: number;         // 首次入场时间
-  entryIdx: number;        // 首次入场K线索引
-  highestPrice: number;    // 持仓期间最高价（LONG用）
-  lowestPrice: number;     // 持仓期间最低价（SHORT用）
-  tpActive: boolean;       // 是否已触发部分止盈
-  tpPrice: number;         // 止盈触发价（也是移动止损的 activePrice）
-  pyramidCount: number;    // 加仓次数
+  avgPrice: number;
+  qty: number;
+  sl: number;
+  entryTs: number;
+  entryIdx: number;
+  highestPrice: number;
+  lowestPrice: number;
+  tpActive: boolean;
+  tpPrice: number;
+  pyramidCount: number;
 }
 
-// ── 辅助：平仓记录函数 ───────────────────────────────────────────────────────
+// ── 辅助：平仓记录 ───────────────────────────────────────────────────────────
 
 function closeTrade(
   pos: Position, exitPrice: number, exitReason: string,
@@ -136,20 +137,25 @@ function closeTrade(
 // ── 回测主函数 ────────────────────────────────────────────────────────────────
 
 export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult {
-  const ts     = raw.map(k => Math.floor(k[0] / 1000));
-  const closes = raw.map(k => k[4]);
+  const ts = raw.map(k => Math.floor(k[0] / 1000));
   const highs  = raw.map(k => k[2]);
   const lows   = raw.map(k => k[3]);
   const volumes = raw.map(k => k[5] || 0);
 
-  const e20 = computeEMA(closes, p.ema1);
-  const e55 = computeEMA(closes, p.ema2);
-  const rv  = computeRSI(closes, p.rsiP);
-  const { dif, dea, hist } = computeMACD(closes);
-  const adxArr = computeADX(highs, lows, closes, p.adxPeriod);
-  const atrArr = computeATR(highs, lows, closes, 14);
+  // ── 使用统一信号模块预计算指标 ──
+  const signalConfig: SignalConfig = {
+    emaFast: p.ema1,
+    emaSlow: p.ema2,
+    maxDeviationPct: 1.5,
+    rsiOverbought: 65,
+    rsiOversold: 35,
+    adxPeriod: p.adxPeriod,
+    adxMin: p.adxMin,
+  };
+  const ind = precomputeIndicators(raw, signalConfig);
+  const atrArr = computeATR(highs, lows, ind.closes, 14);
 
-  // 成交量均值（20周期 SMA）
+  // 成交量均值（额外过滤，可选）
   const volSMA: number[] = [];
   for (let i = 0; i < volumes.length; i++) {
     if (i < 20) { volSMA.push(volumes[i]); continue; }
@@ -160,12 +166,12 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
 
   // ── Chart 数据 ──
   const candles:  CandlePoint[] = raw.map((k, i) => ({ time: ts[i], open: k[1], high: k[2], low: k[3], close: k[4] }));
-  const ema20s:   LinePoint[]   = e20.map((v, i)  => ({ time: ts[i], value: v }));
-  const ema55s:   LinePoint[]   = e55.map((v, i)  => ({ time: ts[i], value: v }));
-  const rsiS:     LinePoint[]   = rv.map((v, i)   => ({ time: ts[i], value: v }));
-  const macdHist: HistPoint[]   = hist.map((v, i) => ({ time: ts[i], value: v, color: v >= 0 ? 'rgba(34,197,94,0.8)' : 'rgba(239,68,68,0.8)' }));
-  const macdDif:  LinePoint[]   = dif.map((v, i)  => ({ time: ts[i], value: v }));
-  const macdDea:  LinePoint[]   = dea.map((v, i)  => ({ time: ts[i], value: v }));
+  const ema20s:   LinePoint[]   = ind.ema20.map((v, i) => ({ time: ts[i], value: v }));
+  const ema55s:   LinePoint[]   = ind.ema55.map((v, i) => ({ time: ts[i], value: v }));
+  const rsiS:     LinePoint[]   = ind.rsi.map((v, i) => ({ time: ts[i], value: v }));
+  const macdHist: HistPoint[]   = ind.hist.map((v, i) => ({ time: ts[i], value: v, color: v >= 0 ? 'rgba(34,197,94,0.8)' : 'rgba(239,68,68,0.8)' }));
+  const macdDif:  LinePoint[]   = ind.dif.map((v, i) => ({ time: ts[i], value: v }));
+  const macdDea:  LinePoint[]   = ind.dea.map((v, i) => ({ time: ts[i], value: v }));
   const markers:  TradeMarker[] = [];
 
   let capital = p.capital;
@@ -174,40 +180,31 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
   let cool = 0;
   const equity: number[] = [capital];
 
-  // 加仓最低间距（与实盘一致：0.5%）
-  const PYRAMID_MIN_DIST = 0.005;
-  // 加仓上限（防止无限加仓）
-  const MAX_PYRAMID = 3;
+  const PYRAMID_MIN_DIST = 0.005; // 加仓最低间距 0.5%
+  const MAX_PYRAMID = 3;          // 最多加仓 3 次
 
-  for (let i = Math.max(30, p.cooldown + 5); i < closes.length; i++) {
-    const price = closes[i];
+  for (let i = Math.max(30, p.cooldown + 5); i < ind.closes.length; i++) {
+    const price = ind.closes[i];
     const unreal = pos ? (price - pos.avgPrice) * pos.qty * (pos.side === 'LONG' ? 1 : -1) : 0;
 
     if (cool > 0) { cool--; equity.push(capital + unreal); continue; }
 
-    const bullTrend = e20[i] > e55[i];
-    const bearTrend = e20[i] < e55[i];
+    // ══ 使用统一信号模块计算当前 bar 的信号 ══
+    const sig = computeSignalAt(ind, i, signalConfig);
 
-    // 当前bar是否出现MACD交叉
-    const macdCrossUp   = isMACDGoldenCross(dif, dea, i);
-    const macdCrossDown = isMACDDeathCross(dif, dea, i);
-
-    // 当前MACD状态（持续性，用于加仓判定，与实盘一致）
-    const macdBullish = dif[i] > dea[i];
-    const macdBearish = dif[i] < dea[i];
-
-    // ADX 强度
-    const adxOk = adxArr[i] >= p.adxMin;
-
-    // 成交量确认
+    // 额外成交量过滤（signals.ts 不含此逻辑，作为回测可选增强）
     let volOk = true;
     if (p.useVolume && i >= 20) {
       volOk = volumes[i] >= volSMA[i] * p.volThreshold;
     }
 
-    // 当前信号（对齐实盘 signals.ts 逻辑）
-    const longSignal  = bullTrend && macdBullish && adxOk && volOk;
-    const shortSignal = bearTrend && macdBearish && adxOk && volOk;
+    // 最终入场信号（统一信号 + 可选成交量过滤）
+    const entryLong  = sig.signal === 'LONG' && volOk;
+    const entryShort = sig.signal === 'SHORT' && volOk;
+
+    // 持续状态（加仓/反转判定）
+    const continuousLong  = sig.continuousSignal === 'LONG' && volOk;
+    const continuousShort = sig.continuousSignal === 'SHORT' && volOk;
 
     // ══════════════════════════════════════════════════════════════════════════
     // ── 有持仓时的逻辑 ──
@@ -216,24 +213,23 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
       let exitReason = '';
       let exitPrice  = price;
 
-      // ── 1. 信号反转 → 先平仓再反手（对齐实盘 Reversal 逻辑）──
-      const reversal = (pos.side === 'LONG' && shortSignal && macdCrossDown)
-                    || (pos.side === 'SHORT' && longSignal && macdCrossUp);
+      // ── 1. 信号反转 → 平仓 + 反手 ──
+      const reversal = (pos.side === 'LONG' && entryShort)
+                    || (pos.side === 'SHORT' && entryLong);
 
       if (reversal) {
-        // 平掉当前仓位（含已部分止盈的剩余）
         const pnl = closeTrade(pos, price, '信号反转', ts[i], trades, markers);
         capital += pnl;
         pos = null;
-        // 不设 cooldown，直接反手开仓（下面开仓逻辑会处理）
+        // 不设 cooldown，下面开仓逻辑会立即反手
       }
 
-      // ── 2. 正常平仓逻辑（未反转时）──
+      // ── 2. 正常平仓逻辑 ──
       if (pos) {
         if (pos.side === 'LONG') {
           pos.highestPrice = Math.max(pos.highestPrice, price);
 
-          // 部分止盈：价格达到 tpPrice
+          // 部分止盈
           if (!pos.tpActive && price >= pos.tpPrice) {
             const sellQty = pos.qty * (p.tpQtyPct / 100);
             const tpPnl = (pos.tpPrice - pos.avgPrice) * sellQty;
@@ -249,20 +245,19 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
             markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#3b82f6', text: `TP ${tpPnlPct.toFixed(1)}%`, size: 1 });
             pos.qty -= sellQty;
             pos.tpActive = true;
-            // 重置 highestPrice 为当前价（移动止损从此刻开始跟踪）
             pos.highestPrice = price;
           }
 
-          // 移动止损（仅在 tpActive 后生效，对齐 Bybit activePrice 逻辑）
+          // 出场判断
           if (pos.tpActive && price <= pos.highestPrice * (1 - p.tsPct / 100)) {
             exitReason = '移动止损';
+          } else if (price <= pos.sl) {
+            exitReason = '硬止损'; exitPrice = pos.sl;
+          } else if (sig.macdCrossDown) {
+            exitReason = 'MACD 死叉';
+          } else if (!sig.bullTrend) {
+            exitReason = 'EMA 空头排列';
           }
-          // 硬止损
-          else if (price <= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
-          // MACD 死叉
-          else if (macdCrossDown) { exitReason = 'MACD 死叉'; }
-          // EMA 趋势破坏
-          else if (!bullTrend) { exitReason = 'EMA 空头排列'; }
 
         } else { // SHORT
           pos.lowestPrice = Math.min(pos.lowestPrice, price);
@@ -286,13 +281,16 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
             pos.lowestPrice = price;
           }
 
-          // 移动止损
+          // 出场判断
           if (pos.tpActive && price >= pos.lowestPrice * (1 + p.tsPct / 100)) {
             exitReason = '移动止损';
+          } else if (price >= pos.sl) {
+            exitReason = '硬止损'; exitPrice = pos.sl;
+          } else if (sig.macdCrossUp) {
+            exitReason = 'MACD 金叉';
+          } else if (!sig.bearTrend) {
+            exitReason = 'EMA 多头排列';
           }
-          else if (price >= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
-          else if (macdCrossUp) { exitReason = 'MACD 金叉'; }
-          else if (!bearTrend) { exitReason = 'EMA 多头排列'; }
         }
 
         // 执行平仓
@@ -304,23 +302,18 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
         }
       }
 
-      // ── 3. 顺势加仓（对齐实盘 Pyramiding 逻辑）──
-      // 条件：持仓中 + 同方向信号 + 盈利中 + 距均价 > 0.5% + 未超加仓上限 + 未触发TP
+      // ── 3. 顺势加仓 ──
       if (pos && !pos.tpActive && pos.pyramidCount < MAX_PYRAMID) {
-        const sameSideSignal = (pos.side === 'LONG' && longSignal && macdCrossUp)
-                            || (pos.side === 'SHORT' && shortSignal && macdCrossDown);
+        const sameSideEntry = (pos.side === 'LONG' && entryLong)
+                           || (pos.side === 'SHORT' && entryShort);
 
-        if (sameSideSignal) {
-          // 检查：盈利中
+        if (sameSideEntry) {
           const unrealPnl = pos.side === 'LONG'
             ? (price - pos.avgPrice) * pos.qty
             : (pos.avgPrice - price) * pos.qty;
-
-          // 检查：距均价 > 0.5%
           const distPct = Math.abs(price - pos.avgPrice) / pos.avgPrice;
 
           if (unrealPnl > 0 && distPct >= PYRAMID_MIN_DIST) {
-            // 计算加仓数量（对齐实盘：预估新均价 → 算止损距离 → 算qty）
             const riskAmount = capital * (p.riskPct / 100);
             const approxQty = riskAmount / (price * p.slPct / 100);
             const estAvg = (pos.avgPrice * pos.qty + price * approxQty) / (pos.qty + approxQty);
@@ -331,8 +324,6 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
 
             if (slDist > 0) {
               const addQty = riskAmount / slDist;
-
-              // 更新仓位：加权均价 + 新止损 + 新止盈价
               const totalQty = pos.qty + addQty;
               pos.avgPrice = (pos.avgPrice * pos.qty + price * addQty) / totalQty;
               pos.qty = totalQty;
@@ -362,7 +353,7 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
     // ── 无持仓时：新开仓 ──
     // ══════════════════════════════════════════════════════════════════════════
     if (!pos) {
-      if (bullTrend && macdCrossUp && adxOk && volOk) {
+      if (entryLong) {
         let sl: number;
         if (p.useAtrSl && atrArr[i] > 0) {
           sl = price - atrArr[i] * p.atrMult;
@@ -379,8 +370,8 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
           tpActive: false, tpPrice: price * (1 + p.tpPct / 100),
           pyramidCount: 0,
         };
-        markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#22c55e', text: `L↑ ADX${adxArr[i].toFixed(0)}`, size: 1 });
-      } else if (bearTrend && macdCrossDown && adxOk && volOk) {
+        markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#22c55e', text: `L↑ ADX${sig.adx.toFixed(0)}`, size: 1 });
+      } else if (entryShort) {
         let sl: number;
         if (p.useAtrSl && atrArr[i] > 0) {
           sl = price + atrArr[i] * p.atrMult;
@@ -397,7 +388,7 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
           tpActive: false, tpPrice: price * (1 - p.tpPct / 100),
           pyramidCount: 0,
         };
-        markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#ef4444', text: `S↓ ADX${adxArr[i].toFixed(0)}`, size: 1 });
+        markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#ef4444', text: `S↓ ADX${sig.adx.toFixed(0)}`, size: 1 });
       }
     }
 
