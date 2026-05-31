@@ -13,6 +13,8 @@ interface ActivePosition {
   leverage: number;
   stopLoss: number;
   takeProfit: number;
+  trailingStop: number;
+  activePrice: number;
   createdTime: number;
 }
 
@@ -165,20 +167,21 @@ export default function PositionsPage() {
             <thead>
               <tr>
                 <th>交易对</th>
-                <th>仓位方向</th>
+                <th>方向</th>
                 <th>杠杆</th>
-                <th>持仓数量</th>
-                <th>平均开仓价</th>
-                <th>止损价 (SL)</th>
-                <th>建议止盈 (2:1)</th>
-                <th>标记价格</th>
-                <th>未结盈亏 (USDT)</th>
+                <th>数量</th>
+                <th>均价</th>
+                <th>标记价</th>
+                <th>盈亏</th>
+                <th>止损/止盈</th>
+                <th>移动止损</th>
+                <th>持仓时长</th>
               </tr>
             </thead>
             <tbody>
               {activePositions.length === 0 && !loading && !error ? (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
+                  <td colSpan={10} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
                     当前没有正在跑的订单
                   </td>
                 </tr>
@@ -187,8 +190,18 @@ export default function PositionsPage() {
                   const isLong   = p.side === 'Buy';
                   const pnlColor = p.unrealisedPnl > 0 ? 'var(--accent-green)' : p.unrealisedPnl < 0 ? 'var(--accent-red)' : 'var(--text-primary)';
                   const pnlSign  = p.unrealisedPnl > 0 ? '+' : '';
+                  const pnlPct   = p.avgPrice > 0 ? ((p.markPrice - p.avgPrice) / p.avgPrice * 100 * (isLong ? 1 : -1)) : 0;
                   const slDist   = Math.abs(p.avgPrice - (p.stopLoss || 0));
                   const targetTp = isLong ? p.avgPrice + slDist * 2 : p.avgPrice - slDist * 2;
+                  // 持仓时长
+                  const durationMs = Date.now() - p.createdTime;
+                  const dHours = Math.floor(durationMs / 3_600_000);
+                  const dDays = Math.floor(dHours / 24);
+                  const dRemHours = dHours % 24;
+                  const durationStr = dDays > 0 ? `${dDays}天${dRemHours}h` : `${dHours}h`;
+                  // TP/TS 状态
+                  const tsActive = p.trailingStop > 0;
+                  const tpHit = tsActive && p.activePrice > 0 && (isLong ? p.markPrice >= p.activePrice : p.markPrice <= p.activePrice);
                   return (
                     <tr key={i}>
                       <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
@@ -201,16 +214,48 @@ export default function PositionsPage() {
                       <td style={{ color: 'var(--text-secondary)' }}>{p.leverage}x</td>
                       <td>{p.size}</td>
                       <td className="td-primary">${p.avgPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
-                      <td style={{ color: 'var(--accent-red)', fontWeight: 500 }}>
-                        ${p.stopLoss > 0 ? p.stopLoss.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '未设置'}
-                      </td>
-                      <td style={{ color: 'var(--accent-green)', fontWeight: 500 }}>
-                        ${p.takeProfit > 0 ? p.takeProfit.toLocaleString(undefined, { maximumFractionDigits: 2 }) : targetTp.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                        <span style={{ fontSize: 9, opacity: 0.6, marginLeft: 4 }}>Ref</span>
-                      </td>
                       <td className="td-primary">${p.markPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
-                      <td style={{ color: pnlColor, fontWeight: 'bold' }}>
-                        {pnlSign}{p.unrealisedPnl.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      <td>
+                        <div style={{ color: pnlColor, fontWeight: 'bold' }}>
+                          {pnlSign}{p.unrealisedPnl.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                        </div>
+                        <div style={{ fontSize: 10, color: pnlColor, fontWeight: 500 }}>
+                          {pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(2)}%
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ fontSize: 11 }}>
+                          <span style={{ color: 'var(--accent-red)' }}>SL </span>
+                          {p.stopLoss > 0 ? `$${p.stopLoss.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : <span style={{ color: 'var(--text-muted)' }}>未设</span>}
+                        </div>
+                        <div style={{ fontSize: 11, marginTop: 2 }}>
+                          <span style={{ color: 'var(--accent-green)' }}>TP </span>
+                          {p.takeProfit > 0
+                            ? `$${p.takeProfit.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                            : <span style={{ color: 'var(--text-muted)' }}>${targetTp.toLocaleString(undefined, { maximumFractionDigits: 2 })} <span style={{ fontSize: 9 }}>Ref</span></span>
+                          }
+                        </div>
+                      </td>
+                      <td>
+                        {tsActive ? (
+                          <div>
+                            <span style={{
+                              fontSize: 10, fontWeight: 600, padding: '2px 5px', borderRadius: 3,
+                              background: tpHit ? 'rgba(34,197,94,0.15)' : 'rgba(234,179,8,0.15)',
+                              color: tpHit ? 'var(--accent-green)' : '#eab308',
+                            }}>
+                              {tpHit ? '✅ 跟踪中' : '⏳ 待激活'}
+                            </span>
+                            <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
+                              回撤 ${p.trailingStop.toFixed(1)}
+                            </div>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>未设置</span>
+                        )}
+                      </td>
+                      <td style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
+                        {durationStr}
                       </td>
                     </tr>
                   );

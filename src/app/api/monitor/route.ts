@@ -14,6 +14,7 @@ const EXIT_LOG_PATH  = path.join(process.cwd(), 'config', 'exit_notified.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
 const SIGNAL_SNAP_PATH = path.join(process.cwd(), 'config', 'signal_snapshots.jsonl');
 const POS_EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
+const EQUITY_HISTORY_PATH = path.join(process.cwd(), 'config', 'equity_history.jsonl');
 
 function readSettings(): Record<string, any> {
   try {
@@ -445,6 +446,29 @@ export async function GET(req: Request) {
           const bal = await requestBybit(baseUrl, apiKey, apiSecret, 'GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
           if (bal.retCode === 0) {
             await detectExits(settings, baseUrl);
+
+            // ── 权益曲线记录（每次 monitor 轮询时写入，约每30秒一次） ──
+            try {
+              const equity = parseFloat(bal.result?.list?.[0]?.totalEquity || '0');
+              if (equity > 0) {
+                const dir = path.dirname(EQUITY_HISTORY_PATH);
+                if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+                const record = JSON.stringify({ t: new Date().toISOString(), equity: Math.round(equity * 100) / 100 }) + '\n';
+                fs.appendFileSync(EQUITY_HISTORY_PATH, record, 'utf-8');
+                // 定期清理：只保留最近 30 天（约 86400 条，每30秒一条 × 30天 ≈ 86400）
+                try {
+                  const stat = fs.statSync(EQUITY_HISTORY_PATH);
+                  if (stat.size > 10_000_000) { // >10MB 时截断保留后半段
+                    const content = fs.readFileSync(EQUITY_HISTORY_PATH, 'utf-8');
+                    const lines = content.trim().split('\n');
+                    fs.writeFileSync(EQUITY_HISTORY_PATH, lines.slice(-50000).join('\n') + '\n');
+                  }
+                } catch {}
+              }
+            } catch (eqErr) {
+              console.error('[EquityHistory] Write failed:', eqErr);
+            }
+
             break;
           }
         }

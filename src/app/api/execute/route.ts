@@ -9,6 +9,8 @@ import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
 const POS_EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
+const REJECTED_SIGNALS_PATH = path.join(process.cwd(), 'config', 'rejected_signals.jsonl');
+const CB_EVENTS_PATH = path.join(process.cwd(), 'config', 'circuit_breaker_events.jsonl');
 
 function readSettings(): Record<string, any> {
   try {
@@ -24,6 +26,26 @@ function writeSettings(data: Record<string, any>) {
     const dir = path.dirname(SETTINGS_PATH);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(SETTINGS_PATH, JSON.stringify(data, null, 2));
+  } catch {}
+}
+
+// ── 被拒绝信号日志 ────────────────────────────────────────────────────────────
+function logRejectedSignal(symbol: string, signal: string, price: number, reason: string, category: string) {
+  try {
+    const dir = path.dirname(REJECTED_SIGNALS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const entry = JSON.stringify({ timestamp: new Date().toISOString(), symbol, signal, price, reason, category }) + '\n';
+    fs.appendFileSync(REJECTED_SIGNALS_PATH, entry, 'utf-8');
+  } catch {}
+}
+
+// ── 熔断事件日志 ──────────────────────────────────────────────────────────────
+function logCircuitBreakerEvent(reason: string, category: string) {
+  try {
+    const dir = path.dirname(CB_EVENTS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const entry = JSON.stringify({ timestamp: new Date().toISOString(), reason, category }) + '\n';
+    fs.appendFileSync(CB_EVENTS_PATH, entry, 'utf-8');
   } catch {}
 }
 
@@ -58,8 +80,8 @@ function saveSnapshot(snapshot: TradeSnapshot) {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const snapshots = readSnapshots();
     snapshots.push(snapshot);
-    // 只保留最近 200 条快照
-    const trimmed = snapshots.slice(-200);
+    // 只保留最近 1000 条快照
+    const trimmed = snapshots.slice(-1000);
     fs.writeFileSync(SNAPSHOTS_PATH, JSON.stringify(trimmed, null, 2));
   } catch (e) {
     console.error('[Snapshot] Failed to save:', e);
@@ -251,6 +273,8 @@ export async function POST(req: Request) {
     if (cb.triggered) {
       console.warn(`[CircuitBreaker] 熔断已触发: ${cb.reason}`);
       if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `🔥 TradingBot 熔断触发! 跳过信号执行。\\n原因: ${cb.reason}`);
+      logCircuitBreakerEvent(cb.reason, 'circuit_breaker');
+      logRejectedSignal(symbol, signal, price, cb.reason, 'circuit_breaker');
       return NextResponse.json({ rejected: true, reason: `熔断已触发: ${cb.reason}`, circuitBreaker: true });
     }
     // ── 0.6 Drawdown Buffer Check (soft — block new opens only) ──
@@ -267,6 +291,7 @@ export async function POST(req: Request) {
             const msg = `回撤 ${currentDD.toFixed(2)}% 达到缓冲线 ${bufferPct}%，禁止开新仓 (剩 ${Math.max(0, (bufferPct - currentDD)).toFixed(2)}% 至硬熔断)`;
             console.warn(`[DrawdownBuffer] ${msg}`);
             if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `⚠️ 回撤缓冲拦截! ${msg}`);
+            logRejectedSignal(symbol, signal, price, msg, 'drawdown_buffer');
             return NextResponse.json({ rejected: true, reason: msg, bufferTriggered: true });
           }
         }
@@ -374,12 +399,14 @@ export async function POST(req: Request) {
         // 顺势持仓：执行加仓判定
         const unrealisedPnl = parseFloat(openPos.unrealisedPnl || '0');
         if (unrealisedPnl <= 0) {
+          logRejectedSignal(symbol, signal, price, '持仓亏损，防扛单拦截', 'pyramid_loss');
           return NextResponse.json({ ignored: true, reason: `现有持仓处于亏损或未盈利状态，触发防扛单拦截，拒绝向下补仓` });
         }
 
         const avgPrice = parseFloat(openPos.avgPrice || '0');
         const distPct = Math.abs(price - avgPrice) / avgPrice;
         if (distPct < 0.005) {
+          logRejectedSignal(symbol, signal, price, `距均价${(distPct*100).toFixed(2)}%<0.5%`, 'pyramid_overlap');
           return NextResponse.json({ ignored: true, reason: `距离持仓均价不足 0.5%，忽略重叠加仓` });
         }
         isPyramiding = true;
@@ -414,6 +441,7 @@ export async function POST(req: Request) {
 
           if (usedRiskPct >= totalRiskCap) {
             console.warn(`[RiskCap] 总风险已达上限 ${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%，跳过执行`);
+            logRejectedSignal(symbol, signal, price, `总风险${usedRiskPct.toFixed(2)}%>=${totalRiskCap}%`, 'risk_cap');
             return NextResponse.json({ rejected: true, reason: `总风险已达上限 (${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%)` });
           }
         }
@@ -500,13 +528,14 @@ export async function POST(req: Request) {
     // 从 Bybit 返回值取实际成交均价（不是 K线收盘价）
     const actualFillPrice = parseFloat(orderRes.result?.avgPrice) || price;
 
-    // 5.1 加仓后：重新获取仓位均价，按均价设置整体止损
+    // 5.1 加仓后：重新获取仓位均价，按均价设置整体止损 + 取消旧TP重挂
     if (isPyramiding) {
       try {
         const newPosRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear', symbol });
         const newPos = (newPosRes.result?.list || []).find((p: any) => parseFloat(p.size) > 0);
         if (newPos) {
           const newAvgPrice = parseFloat(newPos.avgPrice || '0');
+          const newTotalQty = parseFloat(newPos.size || '0');
           // 基于合并后的均价重新计算止损位
           slPrice = isLong ? newAvgPrice * (1 - slPct / 100) : newAvgPrice * (1 + slPct / 100);
           
@@ -522,50 +551,115 @@ export async function POST(req: Request) {
           } else {
             console.error(`[Pyramid SL] 设置止损失败: ${slRes.retMsg}`);
           }
+
+          // ── 取消旧 TP 订单，按新均价重新挂 ──
+          try {
+            // 查询当前所有活跃的 reduceOnly 限价单（即旧的 TP 单）
+            const openOrdersRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/order/realtime', {
+              category: 'linear', symbol, openOnly: '0'
+            });
+            if (openOrdersRes.retCode === 0) {
+              const tpOrders = (openOrdersRes.result?.list || []).filter((o: any) =>
+                o.reduceOnly === true && o.orderType === 'Limit' && o.orderLinkId?.includes('TB_TP_')
+              );
+              // 逐一取消旧 TP 订单
+              for (const tpOrder of tpOrders) {
+                await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/cancel', {
+                  category: 'linear', symbol, orderId: tpOrder.orderId
+                });
+                console.log(`[Pyramid TP] 取消旧TP订单: ${tpOrder.orderId}`);
+              }
+            }
+
+            // 按新均价重新计算 TP 价格和数量
+            const tpPctVal = settings.tpPct || 2;
+            const tpQtyPctVal = settings.tpQtyPct || 50;
+            const tsPctVal = settings.tsPct || 1;
+            const newTpPrice = isLong ? newAvgPrice * (1 + tpPctVal / 100) : newAvgPrice * (1 - tpPctVal / 100);
+            const newTpQty = Math.floor(newTotalQty * (tpQtyPctVal / 100) / qtyStep) * qtyStep;
+            const newTsDist = newTpPrice * (tsPctVal / 100);
+
+            // 重新挂 TP 限价单
+            if (newTpQty >= minQty) {
+              const tpRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+                category: 'linear', symbol,
+                side: isLong ? 'Sell' : 'Buy',
+                orderType: 'Limit',
+                price: newTpPrice.toFixed(1),
+                qty: newTpQty.toString(),
+                reduceOnly: true,
+                timeInForce: 'GTC',
+                orderLinkId: `TB_TP_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
+              });
+              if (tpRes.retCode === 0) {
+                console.log(`[Pyramid TP] 按新均价 $${newAvgPrice.toFixed(2)} 重挂TP → $${newTpPrice.toFixed(1)}, qty=${newTpQty}`);
+              } else {
+                console.error(`[Pyramid TP] 重挂TP失败: ${tpRes.retMsg}`);
+              }
+            }
+
+            // 重设移动止损（基于新 TP 价格）
+            const tsRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
+              category: 'linear', symbol,
+              trailingStop: newTsDist.toFixed(1),
+              activePrice: newTpPrice.toFixed(1),
+              positionIdx: 0
+            });
+            if (tsRes.retCode === 0) {
+              console.log(`[Pyramid TS] 重设移动止损: 激活价 $${newTpPrice.toFixed(1)}, 回撤 $${newTsDist.toFixed(1)}`);
+            }
+          } catch (tpErr) {
+            console.error('[Pyramid TP/TS] 重设止盈/移动止损异常:', tpErr);
+          }
         }
       } catch (e) {
         console.error('[Pyramid SL] 重设止损异常:', e);
       }
     }
 
-    // 6. Setup Partial TP & Trailing Stop
+    // 6. Setup Partial TP & Trailing Stop (首次建仓才执行，加仓在 5.1 中已处理)
     const tpPct = settings.tpPct || 2;
     const tpQtyPct = settings.tpQtyPct || 50;
     const tsPct = settings.tsPct || 1;
 
     const tpPrice = isLong ? price * (1 + tpPct / 100) : price * (1 - tpPct / 100);
     const tpQty = Math.floor(qty * (tpQtyPct / 100) * 1000) / 1000;
-    const tsDist = price * (tsPct / 100);
+    const tsDist = tpPrice * (tsPct / 100);  // 基于 TP 触发价算，移动止损在到达 tpPrice 后才激活
 
     let tpMsg = '';
-    // Place Limit ReduceOnly Order for TP1
-    if (tpQty >= 0.001) {
-      const tpRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+
+    if (!isPyramiding) {
+      // Place Limit ReduceOnly Order for TP1
+      if (tpQty >= 0.001) {
+        const tpRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+          category: 'linear',
+          symbol,
+          side: isLong ? 'Sell' : 'Buy',
+          orderType: 'Limit',
+          price: tpPrice.toFixed(1),
+          qty: tpQty.toString(),
+          reduceOnly: true,
+          timeInForce: 'GTC',
+          orderLinkId: `TB_TP_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
+        });
+        if (tpRes.retCode === 0) {
+          tpMsg += `\n🎯 分批止盈: ${tpQty} ${symbol} @ $${tpPrice.toFixed(1)} (${tpPct}%)`;
+        }
+      }
+
+      // Configure Trailing Stop
+      const tsRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
         category: 'linear',
         symbol,
-        side: isLong ? 'Sell' : 'Buy',
-        orderType: 'Limit',
-        price: tpPrice.toFixed(1), // Bybit linear BTCUSDT accepts 1 decimals
-        qty: tpQty.toString(),
-        reduceOnly: true,
-        timeInForce: 'GTC',
-        orderLinkId: `TB_TP_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
+        trailingStop: tsDist.toFixed(1),
+        activePrice: tpPrice.toFixed(1),
+        positionIdx: 0
       });
-      if (tpRes.retCode === 0) {
-        tpMsg += `\n🎯 分批止盈: ${tpQty} ${symbol} @ $${tpPrice.toFixed(1)} (${tpPct}%)`;
+      if (tsRes.retCode === 0) {
+        tpMsg += `\n🛡️ 移动止损: 激活价 $${tpPrice.toFixed(1)}, 回撤 $${tsDist.toFixed(1)} (${tsPct}%)离场`;
       }
-    }
-
-    // Configure Trailing Stop
-    const tsRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
-      category: 'linear',
-      symbol,
-      trailingStop: tsDist.toFixed(1),
-      activePrice: tpPrice.toFixed(1),
-      positionIdx: 0
-    });
-    if (tsRes.retCode === 0) {
-      tpMsg += `\n🛡️ 移动止损: 激活价 $${tpPrice.toFixed(1)}, 回撤 $${tsDist.toFixed(1)} (${tsPct}%)离场`;
+    } else {
+      tpMsg = '\n🔺 加仓完成，TP/SL/TS 已按新均价重设';
     }
 
     // 7. Persist execution lock & Notify

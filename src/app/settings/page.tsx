@@ -25,6 +25,12 @@ interface Settings {
   maxDailyLossPct?: number;
   maxLeverage?: number;
   maxMonthLossPct?: number;
+  adxPeriod?: number;
+  adxMin?: number;
+  maxPyramid?: number;
+  pyramidMinDist?: number;
+  useAtrSl?: boolean;
+  atrMult?: number;
 }
 
 type ToastState = { msg: string; type: 'success' | 'error' } | null;
@@ -377,6 +383,55 @@ export default function SettingsPage() {
               onChange={e => set('slPct', +e.target.value)}
             />
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>建议 1.5% ~ 2%</div>
+          </div>
+
+          <div className="form-group grid-2">
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="form-label" style={{ borderBottom: '1px dashed var(--border)', paddingBottom: 8, marginBottom: 8 }}>📡 ADX 趋势过滤</label>
+            </div>
+            <div>
+              <label className="form-label">ADX 周期</label>
+              <input type="number" className="form-input" min="5" max="50" value={settings.adxPeriod ?? 14} onChange={e => set('adxPeriod', +e.target.value)} />
+            </div>
+            <div>
+              <label className="form-label">ADX 最低阈值</label>
+              <input type="number" className="form-input" min="0" max="50" value={settings.adxMin ?? 20} onChange={e => set('adxMin', +e.target.value)} />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>ADX 低于此值时不开仓（0=不过滤）</div>
+            </div>
+          </div>
+
+          <div className="form-group grid-2">
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="form-label" style={{ borderBottom: '1px dashed var(--border)', paddingBottom: 8, marginBottom: 8 }}>🔺 金字塔加仓</label>
+            </div>
+            <div>
+              <label className="form-label">最大加仓次数</label>
+              <input type="number" className="form-input" min="0" max="10" value={settings.maxPyramid ?? 3} onChange={e => set('maxPyramid', +e.target.value)} />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>0=禁用加仓</div>
+            </div>
+            <div>
+              <label className="form-label">加仓最小间距 (%)</label>
+              <input type="number" className="form-input" step="0.1" min="0.1" max="5" value={settings.pyramidMinDist ?? 0.5} onChange={e => set('pyramidMinDist', +e.target.value)} />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>距均价至少偏离此%才允许加仓</div>
+            </div>
+          </div>
+
+          <div className="form-group grid-2">
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="form-label" style={{ borderBottom: '1px dashed var(--border)', paddingBottom: 8, marginBottom: 8 }}>🛡️ ATR 动态止损（可选）</label>
+            </div>
+            <div>
+              <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input type="checkbox" checked={settings.useAtrSl ?? false} onChange={e => set('useAtrSl', e.target.checked)} style={{ width: 16, height: 16, cursor: 'pointer' }} />
+                启用 ATR 止损
+              </label>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>替代固定%止损，根据波动率动态计算</div>
+            </div>
+            <div>
+              <label className="form-label">ATR 倍数</label>
+              <input type="number" className="form-input" step="0.1" min="0.5" max="5" value={settings.atrMult ?? 2} onChange={e => set('atrMult', +e.target.value)} />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>止损距离 = ATR × 此倍数</div>
+            </div>
           </div>
 
           <div className="form-group grid-2">

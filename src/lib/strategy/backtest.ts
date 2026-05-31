@@ -1,16 +1,19 @@
 /**
- * 统一回测引擎
+ * 统一回测引擎 v3.1
  *
- * 从 backtest/page.tsx 提取，供回测页面和优化器共用
- * 策略：EMA趋势 + MACD交叉 + ADX强度 + RSI过滤 + 偏移过滤
+ * 信号判定完全由 signals.ts 的 computeSignalAt() 提供（唯一信号源）
+ * 仓位管理完全对齐实盘 /api/execute 逻辑
  *
- * 增强：
- * - ATR动态止损（替代固定%止损）
- * - 成交量确认过滤
- * - 波动率过滤（ATR/价格比）
+ * 统一后的信号条件：
+ *   开仓：MACD 交叉 + EMA 排列 + 偏离度 ≤ 1.5% + RSI 安全 + ADX ≥ 20
+ *   加仓：MACD 交叉 + 持续趋势 + 盈利 + 距均价 > 0.5%
+ *   反转：持续趋势相反 + MACD 交叉（持续趋势只检查 EMA 排列 + MACD 状态 + ADX，
+ *         不检查偏离度和 RSI — 入场后这些条件不影响仓位持有）
+ *   持有中平仓：TP / 移动止损 / MACD 交叉 / EMA 趋势破坏
  */
 
-import { computeEMA, computeRSI, computeMACD, computeADX, isMACDGoldenCross, isMACDDeathCross, computeATR } from '@/lib/indicators';
+import { computeATR } from '@/lib/indicators';
+import { precomputeIndicators, computeSignalAt, type SignalConfig, type PrecomputedIndicators, DEFAULT_SIGNAL_CONFIG } from '@/lib/strategy/signals';
 import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/components/BacktestCharts';
 
 // ── 类型定义 ──────────────────────────────────────────────────────────────────
@@ -33,8 +36,8 @@ export interface BacktestParams {
   adxMin: number;
   useAtrSl: boolean;       // true: ATR动态止损, false: 固定%
   atrMult: number;          // ATR倍数（如 2 = 2x ATR）
-  useVolume: boolean;       // 成交量确认
-  volThreshold: number;     // 成交量倍数阈值（如 1.2 = 需大于平均量的120%）
+  useVolume: boolean;       // 成交量确认（额外过滤）
+  volThreshold: number;     // 成交量倍数阈值
   startTime?: string;      // "日期范围" 模式使用 (YYYY-MM-DD)
   endTime?: string;        // "日期范围" 模式使用 (YYYY-MM-DD)
 }
@@ -86,23 +89,75 @@ export const DEFAULT_PARAMS: BacktestParams = {
   startTime: '', endTime: '',
 };
 
+// ── 仓位结构（支持加仓） ──────────────────────────────────────────────────────
+
+interface Position {
+  side: 'LONG' | 'SHORT';
+  avgPrice: number;
+  qty: number;
+  sl: number;
+  entryTs: number;
+  entryIdx: number;
+  highestPrice: number;
+  lowestPrice: number;
+  tpActive: boolean;
+  tpPrice: number;
+  pyramidCount: number;
+}
+
+// ── 辅助：平仓记录 ───────────────────────────────────────────────────────────
+
+function closeTrade(
+  pos: Position, exitPrice: number, exitReason: string,
+  exitTs: number, trades: TradeLog[], markers: TradeMarker[],
+): number {
+  const pnl = pos.side === 'LONG'
+    ? (exitPrice - pos.avgPrice) * pos.qty
+    : (pos.avgPrice - exitPrice) * pos.qty;
+  const pnlPct = pos.side === 'LONG'
+    ? (exitPrice - pos.avgPrice) / pos.avgPrice * 100
+    : (pos.avgPrice - exitPrice) / pos.avgPrice * 100;
+
+  trades.push({
+    entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+    exitTime:  new Date(exitTs * 1000).toLocaleString('zh-CN'),
+    entryTs: pos.entryTs, exitTs,
+    side: pos.side, entryPrice: pos.avgPrice, exitPrice, pnlPct, exitReason,
+  });
+  markers.push({
+    time: exitTs,
+    position: pos.side === 'LONG' ? 'aboveBar' : 'belowBar',
+    shape:    pos.side === 'LONG' ? 'arrowDown' : 'arrowUp',
+    color: pnlPct >= 0 ? '#3b82f6' : '#9ca3af',
+    text: `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`,
+    size: 1,
+  });
+
+  return pnl;
+}
+
 // ── 回测主函数 ────────────────────────────────────────────────────────────────
 
 export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult {
-  const ts     = raw.map(k => Math.floor(k[0] / 1000));
-  const closes = raw.map(k => k[4]);
+  const ts = raw.map(k => Math.floor(k[0] / 1000));
   const highs  = raw.map(k => k[2]);
   const lows   = raw.map(k => k[3]);
   const volumes = raw.map(k => k[5] || 0);
 
-  const e20 = computeEMA(closes, p.ema1);
-  const e55 = computeEMA(closes, p.ema2);
-  const rv  = computeRSI(closes, p.rsiP);
-  const { dif, dea, hist } = computeMACD(closes);
-  const adxArr = computeADX(highs, lows, closes, p.adxPeriod);
-  const atrArr = computeATR(highs, lows, closes, 14);
+  // ── 使用统一信号模块预计算指标 ──
+  const signalConfig: SignalConfig = {
+    emaFast: p.ema1,
+    emaSlow: p.ema2,
+    maxDeviationPct: 1.5,
+    rsiOverbought: 65,
+    rsiOversold: 35,
+    adxPeriod: p.adxPeriod,
+    adxMin: p.adxMin,
+  };
+  const ind = precomputeIndicators(raw, signalConfig);
+  const atrArr = computeATR(highs, lows, ind.closes, 14);
 
-  // 计算成交量均值（用于成交量过滤）
+  // 成交量均值（额外过滤，可选）
   const volSMA: number[] = [];
   for (let i = 0; i < volumes.length; i++) {
     if (i < 20) { volSMA.push(volumes[i]); continue; }
@@ -113,123 +168,194 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
 
   // ── Chart 数据 ──
   const candles:  CandlePoint[] = raw.map((k, i) => ({ time: ts[i], open: k[1], high: k[2], low: k[3], close: k[4] }));
-  const ema20s:   LinePoint[]   = e20.map((v, i)  => ({ time: ts[i], value: v }));
-  const ema55s:   LinePoint[]   = e55.map((v, i)  => ({ time: ts[i], value: v }));
-  const rsiS:     LinePoint[]   = rv.map((v, i)   => ({ time: ts[i], value: v }));
-  const macdHist: HistPoint[]   = hist.map((v, i) => ({ time: ts[i], value: v, color: v >= 0 ? 'rgba(34,197,94,0.8)' : 'rgba(239,68,68,0.8)' }));
-  const macdDif:  LinePoint[]   = dif.map((v, i)  => ({ time: ts[i], value: v }));
-  const macdDea:  LinePoint[]   = dea.map((v, i)  => ({ time: ts[i], value: v }));
+  const ema20s:   LinePoint[]   = ind.ema20.map((v, i) => ({ time: ts[i], value: v }));
+  const ema55s:   LinePoint[]   = ind.ema55.map((v, i) => ({ time: ts[i], value: v }));
+  const rsiS:     LinePoint[]   = ind.rsi.map((v, i) => ({ time: ts[i], value: v }));
+  const macdHist: HistPoint[]   = ind.hist.map((v, i) => ({ time: ts[i], value: v, color: v >= 0 ? 'rgba(34,197,94,0.8)' : 'rgba(239,68,68,0.8)' }));
+  const macdDif:  LinePoint[]   = ind.dif.map((v, i) => ({ time: ts[i], value: v }));
+  const macdDea:  LinePoint[]   = ind.dea.map((v, i) => ({ time: ts[i], value: v }));
   const markers:  TradeMarker[] = [];
 
   let capital = p.capital;
-  let pos: null | {
-    side: 'LONG' | 'SHORT';
-    entry: number; qty: number; sl: number;
-    entryTs: number; entryIdx: number;
-    highestPrice: number; lowestPrice: number;
-    tpActive: boolean; tpPrice: number;
-  } = null;
+  let pos: Position | null = null;
   const trades: TradeLog[] = [];
   let cool = 0;
   const equity: number[] = [capital];
 
-  for (let i = Math.max(30, p.cooldown + 5); i < closes.length; i++) {
-    const price  = closes[i];
-    const unreal = pos ? (price - pos.entry) * pos.qty * (pos.side === 'LONG' ? 1 : -1) : 0;
+  const PYRAMID_MIN_DIST = 0.005; // 加仓最低间距 0.5%
+  const MAX_PYRAMID = 3;          // 最多加仓 3 次
+
+  for (let i = Math.max(30, p.cooldown + 5); i < ind.closes.length; i++) {
+    const price = ind.closes[i];
+    const unreal = pos ? (price - pos.avgPrice) * pos.qty * (pos.side === 'LONG' ? 1 : -1) : 0;
+
     if (cool > 0) { cool--; equity.push(capital + unreal); continue; }
 
-    const bullTrend = e20[i] > e55[i];
-    const bearTrend = e20[i] < e55[i];
+    // ══ 使用统一信号模块计算当前 bar 的信号 ══
+    const sig = computeSignalAt(ind, i, signalConfig);
 
-    // ✅ MACD 交叉（Crossover）
-    const macdCrossUp   = isMACDGoldenCross(dif, dea, i);
-    const macdCrossDown = isMACDDeathCross(dif, dea, i);
-
-    // ADX 强度
-    const adxOk = adxArr[i] >= p.adxMin;
-
-    // 📊 成交量确认
+    // 额外成交量过滤（signals.ts 不含此逻辑，作为回测可选增强）
     let volOk = true;
     if (p.useVolume && i >= 20) {
       volOk = volumes[i] >= volSMA[i] * p.volThreshold;
     }
 
-    // ── 平仓 ──
+    // 最终入场信号（统一信号 + 可选成交量过滤）
+    const entryLong  = sig.signal === 'LONG' && volOk;
+    const entryShort = sig.signal === 'SHORT' && volOk;
+
+    // 持续状态（加仓/反转判定）
+    const continuousLong  = sig.continuousSignal === 'LONG' && volOk;
+    const continuousShort = sig.continuousSignal === 'SHORT' && volOk;
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // ── 有持仓时的逻辑 ──
+    // ══════════════════════════════════════════════════════════════════════════
     if (pos) {
       let exitReason = '';
       let exitPrice  = price;
 
-      if (pos.side === 'LONG') {
-        pos.highestPrice = Math.max(pos.highestPrice, price);
+      // ── 1. 信号反转 → 平仓 + 反手（对齐实盘：用持续状态判定，不要求交叉）──
+      const reversal = (pos.side === 'LONG' && continuousShort && sig.macdCrossDown)
+                    || (pos.side === 'SHORT' && continuousLong && sig.macdCrossUp);
 
-        if (!pos.tpActive && price >= pos.tpPrice) {
-          const sellQty = pos.qty * (p.tpQtyPct / 100);
-          capital += (pos.tpPrice - pos.entry) * sellQty;
-          trades.push({
-            entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
-            exitTime:  new Date(ts[i] * 1000).toLocaleString('zh-CN'),
-            entryTs: pos.entryTs, exitTs: ts[i], side: pos.side, entryPrice: pos.entry, exitPrice: pos.tpPrice, pnlPct: p.tpPct, exitReason: '部分止盈'
-          });
-          markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#3b82f6', text: `TP ${p.tpPct}%`, size: 1 });
-          pos.qty -= sellQty;
-          pos.tpActive = true;
-        }
-
-        if (pos.tpActive && price <= pos.highestPrice * (1 - p.tsPct / 100)) { exitReason = '移动止损'; }
-        else if (price <= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
-        else if (macdCrossDown)   { exitReason = 'MACD 死叉'; }
-        else if (!bullTrend)      { exitReason = 'EMA 空头排列'; }
-      } else {
-        pos.lowestPrice = Math.min(pos.lowestPrice ?? pos.entry, price);
-
-        if (!pos.tpActive && price <= pos.tpPrice) {
-          const sellQty = pos.qty * (p.tpQtyPct / 100);
-          capital += (pos.entry - pos.tpPrice) * sellQty;
-          trades.push({
-            entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
-            exitTime:  new Date(ts[i] * 1000).toLocaleString('zh-CN'),
-            entryTs: pos.entryTs, exitTs: ts[i], side: pos.side, entryPrice: pos.entry, exitPrice: pos.tpPrice, pnlPct: p.tpPct, exitReason: '部分止盈'
-          });
-          markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#3b82f6', text: `TP ${p.tpPct}%`, size: 1 });
-          pos.qty -= sellQty;
-          pos.tpActive = true;
-        }
-
-        if (pos.tpActive && price >= pos.lowestPrice * (1 + p.tsPct / 100)) { exitReason = '移动止损'; }
-        else if (price >= pos.sl) { exitReason = '硬止损'; exitPrice = pos.sl; }
-        else if (macdCrossUp)     { exitReason = 'MACD 金叉'; }
-        else if (!bearTrend)      { exitReason = 'EMA 多头排列'; }
+      if (reversal) {
+        const pnl = closeTrade(pos, price, '信号反转', ts[i], trades, markers);
+        capital += pnl;
+        pos = null;
+        // 不设 cooldown，下面开仓逻辑会立即反手
       }
 
-      if (exitReason) {
-        const pnl    = pos.side === 'LONG'
-          ? (exitPrice - pos.entry) * pos.qty
-          : (pos.entry - exitPrice) * pos.qty;
-        const pnlPct = pos.side === 'LONG'
-          ? (exitPrice - pos.entry) / pos.entry * 100
-          : (pos.entry - exitPrice) / pos.entry * 100;
-        capital += pnl;
-        trades.push({
-          entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
-          exitTime:  new Date(ts[i] * 1000).toLocaleString('zh-CN'),
-          entryTs: pos.entryTs, exitTs: ts[i],
-          side: pos.side, entryPrice: pos.entry, exitPrice, pnlPct, exitReason,
-        });
-        markers.push({
-          time: ts[i],
-          position: pos.side === 'LONG' ? 'aboveBar' : 'belowBar',
-          shape:    pos.side === 'LONG' ? 'arrowDown' : 'arrowUp',
-          color: pnlPct >= 0 ? '#3b82f6' : '#9ca3af',
-          text: `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`,
-          size: 1,
-        });
-        pos = null; cool = p.cooldown;
+      // ── 2. 正常平仓逻辑 ──
+      if (pos) {
+        if (pos.side === 'LONG') {
+          pos.highestPrice = Math.max(pos.highestPrice, price);
+
+          // 部分止盈
+          if (!pos.tpActive && price >= pos.tpPrice) {
+            const sellQty = pos.qty * (p.tpQtyPct / 100);
+            const tpPnl = (pos.tpPrice - pos.avgPrice) * sellQty;
+            capital += tpPnl;
+            const tpPnlPct = (pos.tpPrice - pos.avgPrice) / pos.avgPrice * 100;
+            trades.push({
+              entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+              exitTime:  new Date(ts[i] * 1000).toLocaleString('zh-CN'),
+              entryTs: pos.entryTs, exitTs: ts[i], side: pos.side,
+              entryPrice: pos.avgPrice, exitPrice: pos.tpPrice,
+              pnlPct: tpPnlPct, exitReason: '部分止盈'
+            });
+            markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#3b82f6', text: `TP ${tpPnlPct.toFixed(1)}%`, size: 1 });
+            pos.qty -= sellQty;
+            pos.tpActive = true;
+            pos.highestPrice = price;
+          }
+
+          // 出场判断
+          if (pos.tpActive && price <= pos.highestPrice * (1 - p.tsPct / 100)) {
+            exitReason = '移动止损';
+          } else if (price <= pos.sl) {
+            exitReason = '硬止损'; exitPrice = pos.sl;
+          } else if (sig.macdCrossDown) {
+            exitReason = 'MACD 死叉';
+          } else if (!sig.bullTrend) {
+            exitReason = 'EMA 空头排列';
+          }
+
+        } else { // SHORT
+          pos.lowestPrice = Math.min(pos.lowestPrice, price);
+
+          // 部分止盈
+          if (!pos.tpActive && price <= pos.tpPrice) {
+            const sellQty = pos.qty * (p.tpQtyPct / 100);
+            const tpPnl = (pos.avgPrice - pos.tpPrice) * sellQty;
+            capital += tpPnl;
+            const tpPnlPct = (pos.avgPrice - pos.tpPrice) / pos.avgPrice * 100;
+            trades.push({
+              entryTime: new Date(pos.entryTs * 1000).toLocaleString('zh-CN'),
+              exitTime:  new Date(ts[i] * 1000).toLocaleString('zh-CN'),
+              entryTs: pos.entryTs, exitTs: ts[i], side: pos.side,
+              entryPrice: pos.avgPrice, exitPrice: pos.tpPrice,
+              pnlPct: tpPnlPct, exitReason: '部分止盈'
+            });
+            markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#3b82f6', text: `TP ${tpPnlPct.toFixed(1)}%`, size: 1 });
+            pos.qty -= sellQty;
+            pos.tpActive = true;
+            pos.lowestPrice = price;
+          }
+
+          // 出场判断
+          if (pos.tpActive && price >= pos.lowestPrice * (1 + p.tsPct / 100)) {
+            exitReason = '移动止损';
+          } else if (price >= pos.sl) {
+            exitReason = '硬止损'; exitPrice = pos.sl;
+          } else if (sig.macdCrossUp) {
+            exitReason = 'MACD 金叉';
+          } else if (!sig.bearTrend) {
+            exitReason = 'EMA 多头排列';
+          }
+        }
+
+        // 执行平仓
+        if (exitReason) {
+          const pnl = closeTrade(pos, exitPrice, exitReason, ts[i], trades, markers);
+          capital += pnl;
+          pos = null;
+          cool = p.cooldown;
+        }
+      }
+
+      // ── 3. 顺势加仓 ──
+      if (pos && !pos.tpActive && pos.pyramidCount < MAX_PYRAMID) {
+        const sameSideEntry = (pos.side === 'LONG' && entryLong)
+                           || (pos.side === 'SHORT' && entryShort);
+
+        if (sameSideEntry) {
+          const unrealPnl = pos.side === 'LONG'
+            ? (price - pos.avgPrice) * pos.qty
+            : (pos.avgPrice - price) * pos.qty;
+          const distPct = Math.abs(price - pos.avgPrice) / pos.avgPrice;
+
+          if (unrealPnl > 0 && distPct >= PYRAMID_MIN_DIST) {
+            const riskAmount = capital * (p.riskPct / 100);
+            const approxQty = riskAmount / (price * p.slPct / 100);
+            const estAvg = (pos.avgPrice * pos.qty + price * approxQty) / (pos.qty + approxQty);
+            const newSl = pos.side === 'LONG'
+              ? estAvg * (1 - p.slPct / 100)
+              : estAvg * (1 + p.slPct / 100);
+            const slDist = Math.abs(price - newSl);
+
+            if (slDist > 0) {
+              const addQty = riskAmount / slDist;
+              const totalQty = pos.qty + addQty;
+              pos.avgPrice = (pos.avgPrice * pos.qty + price * addQty) / totalQty;
+              pos.qty = totalQty;
+              pos.sl = pos.side === 'LONG'
+                ? pos.avgPrice * (1 - p.slPct / 100)
+                : pos.avgPrice * (1 + p.slPct / 100);
+              pos.tpPrice = pos.side === 'LONG'
+                ? pos.avgPrice * (1 + p.tpPct / 100)
+                : pos.avgPrice * (1 - p.tpPct / 100);
+              pos.pyramidCount++;
+
+              markers.push({
+                time: ts[i],
+                position: pos.side === 'LONG' ? 'belowBar' : 'aboveBar',
+                shape: pos.side === 'LONG' ? 'arrowUp' : 'arrowDown',
+                color: '#f59e0b',
+                text: `+仓${pos.pyramidCount}`,
+                size: 1,
+              });
+            }
+          }
+        }
       }
     }
 
-    // ── 开仓 ──
+    // ══════════════════════════════════════════════════════════════════════════
+    // ── 无持仓时：新开仓 ──
+    // ══════════════════════════════════════════════════════════════════════════
     if (!pos) {
-      if (bullTrend && macdCrossUp && adxOk && volOk) {
+      if (entryLong) {
         let sl: number;
         if (p.useAtrSl && atrArr[i] > 0) {
           sl = price - atrArr[i] * p.atrMult;
@@ -237,11 +363,17 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
           sl = price * (1 - p.slPct / 100);
         }
         const slDist = Math.abs(price - sl);
-        if (slDist <= 0) continue;
+        if (slDist <= 0) { equity.push(capital); continue; }
         const qty = (capital * p.riskPct / 100) / slDist;
-        pos = { side: 'LONG', entry: price, qty, sl, entryTs: ts[i], entryIdx: i, highestPrice: price, lowestPrice: price, tpActive: false, tpPrice: price * (1 + p.tpPct / 100) };
-        markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#22c55e', text: `L↑ ADX${adxArr[i].toFixed(0)}`, size: 1 });
-      } else if (bearTrend && macdCrossDown && adxOk && volOk) {
+        pos = {
+          side: 'LONG', avgPrice: price, qty, sl,
+          entryTs: ts[i], entryIdx: i,
+          highestPrice: price, lowestPrice: price,
+          tpActive: false, tpPrice: price * (1 + p.tpPct / 100),
+          pyramidCount: 0,
+        };
+        markers.push({ time: ts[i], position: 'belowBar', shape: 'arrowUp', color: '#22c55e', text: `L↑ ADX${sig.adx.toFixed(0)}`, size: 1 });
+      } else if (entryShort) {
         let sl: number;
         if (p.useAtrSl && atrArr[i] > 0) {
           sl = price + atrArr[i] * p.atrMult;
@@ -249,17 +381,25 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
           sl = price * (1 + p.slPct / 100);
         }
         const slDist = Math.abs(sl - price);
-        if (slDist <= 0) continue;
+        if (slDist <= 0) { equity.push(capital); continue; }
         const qty = (capital * p.riskPct / 100) / slDist;
-        pos = { side: 'SHORT', entry: price, qty, sl, entryTs: ts[i], entryIdx: i, highestPrice: price, lowestPrice: price, tpActive: false, tpPrice: price * (1 - p.tpPct / 100) };
-        markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#ef4444', text: `S↓ ADX${adxArr[i].toFixed(0)}`, size: 1 });
+        pos = {
+          side: 'SHORT', avgPrice: price, qty, sl,
+          entryTs: ts[i], entryIdx: i,
+          highestPrice: price, lowestPrice: price,
+          tpActive: false, tpPrice: price * (1 - p.tpPct / 100),
+          pyramidCount: 0,
+        };
+        markers.push({ time: ts[i], position: 'aboveBar', shape: 'arrowDown', color: '#ef4444', text: `S↓ ADX${sig.adx.toFixed(0)}`, size: 1 });
       }
     }
 
-    equity.push(capital + (pos ? (price - pos.entry) * pos.qty * (pos.side === 'LONG' ? 1 : -1) : 0));
+    // 权益曲线
+    const curEquity = capital + (pos ? (price - pos.avgPrice) * pos.qty * (pos.side === 'LONG' ? 1 : -1) : 0);
+    equity.push(curEquity);
   }
 
-  // ── 统计 ──
+  // ── 统计 ──────────────────────────────────────────────────────────────────
   const wins = trades.filter(t => t.pnlPct > 0);
   const loss = trades.filter(t => t.pnlPct <= 0);
   const gp   = wins.reduce((s, t) => s + t.pnlPct, 0);
@@ -282,7 +422,7 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
     else { consecLoss++; consecWins = 0; maxCL = Math.max(maxCL, consecLoss); }
   }
 
-  // Sharpe
+  // Sharpe Ratio
   let sharpeRatio = 0;
   if (equity.length > 1) {
     const returns: number[] = [];
