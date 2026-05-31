@@ -235,11 +235,11 @@ export default function HomePage() {
         globalCache.dashboardExchange = currentExchange;
 
         // Load multi-currency symbols
-        const syms = settingsInfo.symbols;
-        if (Array.isArray(syms) && syms.length > 0) {
-          setSymbols(syms);
-          globalCache.dashboardSymbols = syms;
-        }
+        const syms = Array.isArray(settingsInfo.symbols) && settingsInfo.symbols.length > 0
+          ? settingsInfo.symbols
+          : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
+        setSymbols(syms);
+        globalCache.dashboardSymbols = syms;
       }
 
       // 通过服务端代理获取 K 线（避免浏览器端 CORS/超时问题）

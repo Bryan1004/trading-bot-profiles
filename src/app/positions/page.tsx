@@ -166,7 +166,7 @@ export default function PositionsPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th>交易对</th>
+                <th>币种</th>
                 <th>方向</th>
                 <th>杠杆</th>
                 <th>数量</th>
@@ -287,7 +287,7 @@ export default function PositionsPage() {
             <thead>
               <tr>
                 <th style={{ width: 80, paddingRight: 6 }}>平仓时间</th>
-                <th style={{ width: 72 }}>交易对</th>
+                <th style={{ width: 72 }}>币种</th>
                 <th style={{ width: 66 }}>方向</th>
                 <th style={{ width: 60 }}>数量</th>
                 <th style={{ width: 72 }}>原因</th>

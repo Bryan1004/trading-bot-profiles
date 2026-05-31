@@ -1,5 +1,6 @@
 'use client';
-import { useState, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { globalCache } from '@/lib/cache';
 
 interface Condition {
   label: string;
@@ -65,7 +66,7 @@ function defaultDates() {
 
 function exportCSV(report: ReportSummary) {
   const headers = [
-    '订单ID','交易对','方向','数量','开仓价','平仓价','盈亏(USDT)','盈亏%',
+    '订单ID','币种','方向','数量','开仓价','平仓价','盈亏(USDT)','盈亏%',
     '开仓时间','平仓时间','入场评级','入场得分','入场评估','平仓原因','综合评判','评判说明',
     '入场EMA20','入场EMA55','入场RSI','入场MACD_DIF','入场MACD_DEA',
   ];
@@ -93,7 +94,8 @@ function exportCSV(report: ReportSummary) {
 
 export default function ReportPage() {
   const def = defaultDates();
-  const [symbol,    setSymbol]    = useState('BTCUSDT');
+  const [symbol,    setSymbol]    = useState('');
+  const [symbols,   setSymbols]   = useState<string[]>([]);
   const [interval,  setInterval]  = useState('4h');
   const [startDate, setStartDate] = useState(def.start);
   const [endDate,   setEndDate]   = useState(def.end);
@@ -102,6 +104,27 @@ export default function ReportPage() {
   const [error,     setError]     = useState('');
   const [expanded,  setExpanded]  = useState<Set<string>>(new Set());
   const [env,       setEnv]       = useState<'AUTO' | 'LIVE' | 'DEMO'>('AUTO');
+
+  useEffect(() => {
+    if (globalCache.dashboardSymbols && globalCache.dashboardSymbols.length > 0) {
+      setSymbols(globalCache.dashboardSymbols);
+    } else {
+      fetch('/api/settings')
+        .then(r => r.json())
+        .then(data => {
+          const syms = Array.isArray(data.symbols) && data.symbols.length > 0 
+            ? data.symbols 
+            : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
+          setSymbols(syms);
+          globalCache.dashboardSymbols = syms;
+        })
+        .catch(() => {
+          const fallback = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
+          setSymbols(fallback);
+          globalCache.dashboardSymbols = fallback;
+        });
+    }
+  }, []);
 
   const generate = useCallback(async () => {
     setLoading(true);
@@ -154,8 +177,11 @@ export default function ReportPage() {
       <div className="card" style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 15, flexWrap: 'wrap' }}>
           <div className="form-group" style={{ marginBottom: 0, minWidth: 140 }}>
-            <label className="form-label">交易对</label>
-            <input className="form-input" value={symbol} onChange={e => setSymbol(e.target.value.toUpperCase())} style={{ padding: '8px 12px', fontSize: 13 }} />
+            <label className="form-label">币种</label>
+            <select className="form-select" value={symbol} onChange={e => setSymbol(e.target.value)} style={{ padding: '8px 12px', fontSize: 13, cursor: 'pointer' }}>
+              <option value="">All</option>
+              {symbols.map(s => <option key={s} value={s}>{s.replace('USDT', '')}</option>)}
+            </select>
           </div>
           <div className="form-group" style={{ marginBottom: 0, minWidth: 110 }}>
             <label className="form-label">K线周期</label>

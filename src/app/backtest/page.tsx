@@ -96,18 +96,20 @@ export default function BacktestPage() {
           </div>
 
           <div className="divider" />
-          <div style={{ fontSize: 11, color: '#60a5fa', fontWeight: 600, padding: '4px 0 2px' }}>📈 数据范围</div>
-          <div className="form-row" style={{ marginBottom: 8 }}>
-            <button
-              className={`btn ${dataMode === 'limit' ? 'btn-primary' : ''}`}
-              style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '6px 8px' }}
-              onClick={() => setDataMode('limit')}
-            >最近 N 根</button>
-            <button
-              className={`btn ${dataMode === 'range' ? 'btn-primary' : ''}`}
-              style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '6px 8px' }}
-              onClick={() => setDataMode('range')}
-            >日期范围</button>
+          <div className="form-group">
+            <label className="form-label">📈 数据范围</label>
+            <div className="tab-bar" style={{ marginBottom: 0 }}>
+              <button
+                className={`tab-btn ${dataMode === 'limit' ? 'active' : ''}`}
+                style={dataMode === 'limit' ? { background: 'var(--accent-blue)', color: '#fff' } : {}}
+                onClick={() => setDataMode('limit')}
+              >最近 N 根</button>
+              <button
+                className={`tab-btn ${dataMode === 'range' ? 'active' : ''}`}
+                style={dataMode === 'range' ? { background: 'var(--accent-blue)', color: '#fff' } : {}}
+                onClick={() => setDataMode('range')}
+              >日期范围</button>
+            </div>
           </div>
 
           {dataMode === 'limit' ? (
