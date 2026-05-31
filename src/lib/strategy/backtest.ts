@@ -1,13 +1,15 @@
 /**
- * 统一回测引擎 v3
+ * 统一回测引擎 v3.1
  *
  * 信号判定完全由 signals.ts 的 computeSignalAt() 提供（唯一信号源）
  * 仓位管理完全对齐实盘 /api/execute 逻辑
  *
  * 统一后的信号条件：
  *   开仓：MACD 交叉 + EMA 排列 + 偏离度 ≤ 1.5% + RSI 安全 + ADX ≥ 20
- *   加仓：MACD 交叉 + 持续状态 + 盈利 + 距均价 > 0.5%
- *   反转：持仓方向与持续信号相反 + MACD 交叉
+ *   加仓：MACD 交叉 + 持续趋势 + 盈利 + 距均价 > 0.5%
+ *   反转：持续趋势相反 + MACD 交叉（持续趋势只检查 EMA 排列 + MACD 状态 + ADX，
+ *         不检查偏离度和 RSI — 入场后这些条件不影响仓位持有）
+ *   持有中平仓：TP / 移动止损 / MACD 交叉 / EMA 趋势破坏
  */
 
 import { computeATR } from '@/lib/indicators';

@@ -7,11 +7,11 @@
  *   1. computeSignal()  — Monitor/Overview 用，只看最后一根K线的持续状态
  *   2. computeSignalAt() — 回测用，逐 bar 判定，要求 MACD 交叉(Crossover)
  *
- * 两者共享相同的过滤条件（偏离度、RSI），确保信号判定逻辑完全一致。
- *
- * 策略规则：
- *   做多信号：EMA快 > EMA慢 + MACD多头 + 偏离度 ≤ X% + RSI < 超买
- *   做空信号：EMA快 < EMA慢 + MACD空头 + 偏离度 ≤ X% + RSI > 超卖
+ * 信号分层：
+ *   - 入场信号（signal）：MACD 交叉 + EMA 排列 + 偏离度 + RSI + ADX（全量过滤）
+ *   - 持续状态（continuousSignal）：仅 EMA 排列 + MACD 状态 + ADX
+ *     持续状态不检查偏离度和 RSI，因为一旦入场，这些条件不再影响持仓。
+ *     如果持续状态也要求偏离度≤1.5%，强趋势中价格远离 EMA20 后会误判平仓。
  */
 
 import { computeEMA, computeRSI, computeMACD, computeADX, isMACDGoldenCross, isMACDDeathCross } from '@/lib/indicators';
@@ -138,8 +138,9 @@ export interface SignalAtResult {
 /**
  * 在预计算指标上，对第 i 根 K 线计算信号
  * 
- * 入场信号：需要 MACD 交叉 + EMA 趋势 + 偏离度 + RSI + ADX
- * 持续信号：只需要 EMA 趋势 + MACD 状态（用于加仓判定）
+ * 入场信号（signal）：需要 MACD 交叉 + EMA 趋势 + 偏离度 + RSI + ADX
+ * 持续信号（continuousSignal）：只需要 EMA 趋势 + MACD 状态 + ADX（用于加仓/反转/持有判定）
+ *   刻意不检查偏离度和 RSI，与实盘行为一致：入场后不因偏离度或 RSI 变化而强制平仓
  */
 export function computeSignalAt(
   ind: PrecomputedIndicators,
@@ -177,11 +178,12 @@ export function computeSignalAt(
     signal = 'SHORT';
   }
 
-  // ── 持续状态信号（加仓/反转判定用，不要求交叉）──
+  // ── 持续状态信号（加仓/反转判定用，不要求交叉）
+  //     不检查偏离度和 RSI — 入场后才算的安全边际不应影响持仓持有
   let continuousSignal: Signal = 'NONE';
-  if (bullTrend && macdBullish && safeDeviation && rsiSafeForLong && adxOk) {
+  if (bullTrend && macdBullish && adxOk) {
     continuousSignal = 'LONG';
-  } else if (bearTrend && macdBearish && safeDeviation && rsiSafeForShort && adxOk) {
+  } else if (bearTrend && macdBearish && adxOk) {
     continuousSignal = 'SHORT';
   }
 
