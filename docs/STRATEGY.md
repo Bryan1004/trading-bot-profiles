@@ -1,6 +1,6 @@
 # Trading Bot 完整策略文档
 
-> 版本：v2.0 | 最后更新：2026-05-31
+> 版本：v3.0 | 最后更新：2026-05-31
 > 交易所：Bybit (USDT 永续合约)  
 > 周期：4h (默认)  
 > 策略类型：趋势跟踪 + 动量确认
@@ -163,23 +163,39 @@ RSI: 58 → < 65 ✅
 
 | 参数 | 默认值 | 含义 |
 |------|--------|------|
-| tsPct | 1.5% | 从最高价回撤此比例时触发 |
+| tsPct | 1.5% | 回撤距离比例 |
 | activePrice | = tpPrice | 移动止损的激活价格 |
 
 **关键行为（与 Bybit 一致）：**
 - 移动止损**只在价格到达 activePrice (= tpPrice) 后才激活**
 - 激活后开始跟踪最高价（做多）/ 最低价（做空）
-- 当价格从最高点回撤 tsPct% 时，触发平仓
+- 当价格从最高点回撤**固定金额** `tsDist` 时，触发平仓
+
+**回撤距离计算（基于 TP 触发价）：**
+
+```
+tsDist = tpPrice × tsPct%
+
+例：tpPrice = $103,764, tsPct = 1.5%
+tsDist = $103,764 × 1.5% = $1,556.5（固定金额，不再变化）
+```
+
+> 注意：实盘 Bybit 的 trailingStop 是**固定金额**模式，在下单时一次性计算并设置，
+> 之后不管价格涨到多少，回撤距离始终是这个金额。
+> 回测引擎使用**百分比**模式（`highestPrice × (1 - tsPct%)`），两者在大幅涨跌时有微小差异。
+
+**数字示例：**
 
 ```
 TP 触发后，价格继续涨:
   $103,764 → $106,000 → $108,000（新高）
 
-移动止损线 = $108,000 × (1 - 1.5%) = $106,380
+实盘止损线 = $108,000 - $1,556.5 = $106,443.5
+回测止损线 = $108,000 × (1 - 1.5%) = $106,380
 
-价格回落到 $106,380 → 触发移动止损
+价格回落到 $106,443 → 实盘触发移动止损
 → 平掉剩余 0.0497 BTC
-→ 利润: ($106,380 - $100,742) × 0.0497 = $280
+→ 利润: ($106,443 - $100,742) × 0.0497 ≈ $283
 ```
 
 ### 5.3 硬止损 (Hard SL)
@@ -370,6 +386,13 @@ EMA 趋势破坏: EMA20 < EMA55 → 趋势翻转
 | `tsPct` | number | 1~1.5 | 移动止损回撤 % |
 | `totalRiskCap` | number | 3 | 总风险上限 % |
 | `drawdownBufferPct` | number | 14.5 | 回撤缓冲线 % |
+| `adxPeriod` | number | 14 | ADX 周期 |
+| `adxMin` | number | 20 | ADX 最低阈值（0=不过滤） |
+| `maxPyramid` | number | 3 | 最大加仓次数 |
+| `pyramidMinDist` | number | 0.5 | 加仓最小间距 % |
+| `useAtrSl` | bool | false | 是否启用 ATR 动态止损 |
+| `atrMult` | number | 2 | ATR 止损倍数 |
+| `cooldownBars` | number | 3 | 平仓后冷却K线数 |
 
 ### 回测额外参数
 
@@ -377,13 +400,10 @@ EMA 趋势破坏: EMA20 < EMA55 → 趋势翻转
 |------|--------|------|
 | `ema1` | 20 | 快线周期 |
 | `ema2` | 55 | 慢线周期 |
-| `adxPeriod` | 14 | ADX 周期 |
-| `adxMin` | 20 | ADX 最低阈值 |
-| `cooldown` | 3 | 平仓后冷却K线数 |
-| `useAtrSl` | false | 是否用ATR动态止损 |
-| `atrMult` | 2 | ATR止损倍数 |
-| `useVolume` | false | 是否启用成交量过滤 |
+| `useVolume` | false | 是否启用成交量过滤（回测可选增强） |
 | `volThreshold` | 1.2 | 成交量阈值倍数 |
+
+> 注：adxPeriod、adxMin、useAtrSl、atrMult 等参数在实盘和回测中共用，见上方参数表。
 
 ---
 
@@ -427,21 +447,42 @@ EMA 趋势破坏: EMA20 < EMA55 → 趋势翻转
 
 ```
 config/
-├── settings.json           # 策略配置
-├── trade-snapshots.json    # 入场指标快照（最近200条）
-├── last_positions.json     # 上次持仓快照（用于检测平仓）
-├── exit_notified.json      # 已通知的平仓记录（防重复）
-├── position_events.jsonl   # 所有开/平仓事件日志
-├── signal_snapshots.jsonl  # 信号变化日志
-└── execution_failures.jsonl # 执行失败日志
+├── settings.json               # 策略配置
+├── trade-snapshots.json        # 入场指标快照（最近1000条）
+├── last_positions.json         # 上次持仓快照（用于检测平仓）
+├── exit_notified.json          # 已通知的平仓记录（防重复）
+├── position_events.jsonl       # 所有开/平仓/加仓事件日志
+├── signal_snapshots.jsonl      # 信号变化日志
+├── execution_failures.jsonl    # 执行失败日志
+├── equity_history.jsonl        # 权益曲线（每30秒记录，自动清理）
+├── rejected_signals.jsonl      # 被拒绝的信号（含原因分类）
+└── circuit_breaker_events.jsonl # 熔断触发历史
 ```
 
 ---
 
-## 十四、已知限制
+## 十四、信号架构说明
+
+信号判定由 `src/lib/strategy/signals.ts` 统一提供，分两种模式：
+
+| 模式 | 函数 | 使用场景 | MACD 条件 |
+|------|------|---------|-----------|
+| 持续状态 | `computeSignal()` | monitor 实时轮询 / 仪表盘 | DIF > DEA（状态） |
+| 逐Bar交叉 | `computeSignalAt()` | 回测引擎 / 优化器 | DIF 上穿 DEA（交叉） |
+
+**为什么有两种模式？**
+- 实盘 monitor 每 30 秒轮询，需要随时判断"当前该做什么方向"→ 用持续状态
+- 回测逐根 K 线遍历，需要精确判断"哪根 K 线出现了交叉"→ 用交叉检测
+
+两者共享相同的安全过滤（偏离度、RSI、ADX），逻辑上等价。
+
+---
+
+## 十五、已知限制
 
 1. **单币种单仓位**：每个交易对同时只有一个方向的仓位
 2. **不支持部分平仓后继续加仓**：TP 触发后不再加仓
 3. **K线级别回测**：使用收盘价模拟，无法模拟盘中价格波动
 4. **无手续费模型**：回测结果略偏乐观（实盘有 taker/maker 费用）
 5. **信号延迟**：基于已收盘 K 线判断，存在 1 根 K 线的延迟
+6. **移动止损精度差异**：实盘用固定金额（`tpPrice × tsPct%`），回测用百分比（`highestPrice × (1 - tsPct%)`），大幅行情下结果略有不同
