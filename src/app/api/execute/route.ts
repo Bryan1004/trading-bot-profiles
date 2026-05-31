@@ -563,7 +563,7 @@ export async function POST(req: Request) {
 
     const tpPrice = isLong ? price * (1 + tpPct / 100) : price * (1 - tpPct / 100);
     const tpQty = Math.floor(qty * (tpQtyPct / 100) * 1000) / 1000;
-    const tsDist = price * (tsPct / 100);
+    const tsDist = tpPrice * (tsPct / 100);  // 基于 TP 触发价算，移动止损在到达 tpPrice 后才激活
 
     let tpMsg = '';
     // Place Limit ReduceOnly Order for TP1
