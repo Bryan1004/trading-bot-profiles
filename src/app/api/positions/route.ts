@@ -86,6 +86,8 @@ export async function GET(req: Request) {
         leverage:      parseFloat(p.leverage),
         stopLoss:      parseFloat(p.stopLoss || '0'),
         takeProfit:    parseFloat(p.takeProfit || '0'),
+        trailingStop:  parseFloat(p.trailingStop || '0'),
+        activePrice:   parseFloat(p.activePrice || '0'),
         createdTime:   parseInt(p.createdTime),
       }));
 

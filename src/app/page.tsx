@@ -788,8 +788,13 @@ export default function HomePage() {
                   </span>
                 </div>
                 {s.price > 0 && (
-                  <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 13, fontWeight: 600 }}>
-                    ${s.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 13, fontWeight: 600 }}>
+                      ${s.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <span style={{ fontSize: 10, color: (s.adx ?? 0) >= 20 ? '#f59e0b' : 'var(--text-muted)', fontWeight: 600 }}>
+                      ADX {(s.adx ?? 0).toFixed(0)}
+                    </span>
                   </div>
                 )}
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
@@ -908,6 +913,7 @@ export default function HomePage() {
         <div className="card">
           <div className="card-header">指标详情</div>
           {[
+            { label: 'ADX (趋势强度)',  value: (() => { const o = overviewData.find((s: any) => s.symbol === symbol); return o && o.adx > 0 ? `${o.adx.toFixed(1)} ${o.adx >= 20 ? '✅ 趋势中' : '⚠️ 弱趋势'}` : '---'; })() },
             { label: 'MACD DIF',       value: data?.macdDif?.toFixed(4)  ?? '---' },
             { label: 'MACD DEA',       value: data?.macdDea?.toFixed(4)  ?? '---' },
             { label: 'MACD Histogram', value: data?.macdHist?.toFixed(4) ?? '---' },

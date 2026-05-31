@@ -9,6 +9,8 @@ import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
 const POS_EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
+const REJECTED_SIGNALS_PATH = path.join(process.cwd(), 'config', 'rejected_signals.jsonl');
+const CB_EVENTS_PATH = path.join(process.cwd(), 'config', 'circuit_breaker_events.jsonl');
 
 function readSettings(): Record<string, any> {
   try {
@@ -24,6 +26,26 @@ function writeSettings(data: Record<string, any>) {
     const dir = path.dirname(SETTINGS_PATH);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(SETTINGS_PATH, JSON.stringify(data, null, 2));
+  } catch {}
+}
+
+// ── 被拒绝信号日志 ────────────────────────────────────────────────────────────
+function logRejectedSignal(symbol: string, signal: string, price: number, reason: string, category: string) {
+  try {
+    const dir = path.dirname(REJECTED_SIGNALS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const entry = JSON.stringify({ timestamp: new Date().toISOString(), symbol, signal, price, reason, category }) + '\n';
+    fs.appendFileSync(REJECTED_SIGNALS_PATH, entry, 'utf-8');
+  } catch {}
+}
+
+// ── 熔断事件日志 ──────────────────────────────────────────────────────────────
+function logCircuitBreakerEvent(reason: string, category: string) {
+  try {
+    const dir = path.dirname(CB_EVENTS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const entry = JSON.stringify({ timestamp: new Date().toISOString(), reason, category }) + '\n';
+    fs.appendFileSync(CB_EVENTS_PATH, entry, 'utf-8');
   } catch {}
 }
 
@@ -58,8 +80,8 @@ function saveSnapshot(snapshot: TradeSnapshot) {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const snapshots = readSnapshots();
     snapshots.push(snapshot);
-    // 只保留最近 200 条快照
-    const trimmed = snapshots.slice(-200);
+    // 只保留最近 1000 条快照
+    const trimmed = snapshots.slice(-1000);
     fs.writeFileSync(SNAPSHOTS_PATH, JSON.stringify(trimmed, null, 2));
   } catch (e) {
     console.error('[Snapshot] Failed to save:', e);
@@ -251,6 +273,8 @@ export async function POST(req: Request) {
     if (cb.triggered) {
       console.warn(`[CircuitBreaker] 熔断已触发: ${cb.reason}`);
       if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `🔥 TradingBot 熔断触发! 跳过信号执行。\\n原因: ${cb.reason}`);
+      logCircuitBreakerEvent(cb.reason, 'circuit_breaker');
+      logRejectedSignal(symbol, signal, price, cb.reason, 'circuit_breaker');
       return NextResponse.json({ rejected: true, reason: `熔断已触发: ${cb.reason}`, circuitBreaker: true });
     }
     // ── 0.6 Drawdown Buffer Check (soft — block new opens only) ──
@@ -267,6 +291,7 @@ export async function POST(req: Request) {
             const msg = `回撤 ${currentDD.toFixed(2)}% 达到缓冲线 ${bufferPct}%，禁止开新仓 (剩 ${Math.max(0, (bufferPct - currentDD)).toFixed(2)}% 至硬熔断)`;
             console.warn(`[DrawdownBuffer] ${msg}`);
             if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `⚠️ 回撤缓冲拦截! ${msg}`);
+            logRejectedSignal(symbol, signal, price, msg, 'drawdown_buffer');
             return NextResponse.json({ rejected: true, reason: msg, bufferTriggered: true });
           }
         }
@@ -374,12 +399,14 @@ export async function POST(req: Request) {
         // 顺势持仓：执行加仓判定
         const unrealisedPnl = parseFloat(openPos.unrealisedPnl || '0');
         if (unrealisedPnl <= 0) {
+          logRejectedSignal(symbol, signal, price, '持仓亏损，防扛单拦截', 'pyramid_loss');
           return NextResponse.json({ ignored: true, reason: `现有持仓处于亏损或未盈利状态，触发防扛单拦截，拒绝向下补仓` });
         }
 
         const avgPrice = parseFloat(openPos.avgPrice || '0');
         const distPct = Math.abs(price - avgPrice) / avgPrice;
         if (distPct < 0.005) {
+          logRejectedSignal(symbol, signal, price, `距均价${(distPct*100).toFixed(2)}%<0.5%`, 'pyramid_overlap');
           return NextResponse.json({ ignored: true, reason: `距离持仓均价不足 0.5%，忽略重叠加仓` });
         }
         isPyramiding = true;
@@ -414,6 +441,7 @@ export async function POST(req: Request) {
 
           if (usedRiskPct >= totalRiskCap) {
             console.warn(`[RiskCap] 总风险已达上限 ${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%，跳过执行`);
+            logRejectedSignal(symbol, signal, price, `总风险${usedRiskPct.toFixed(2)}%>=${totalRiskCap}%`, 'risk_cap');
             return NextResponse.json({ rejected: true, reason: `总风险已达上限 (${usedRiskPct.toFixed(2)}% >= ${totalRiskCap}%)` });
           }
         }
