@@ -18,7 +18,7 @@ import type { CandlePoint, LinePoint, HistPoint, TradeMarker } from '@/component
 export interface BacktestParams {
   symbol: string;
   interval: string;
-  limit: number;
+  limit: number;           // "最近N根" 模式使用
   ema1: number;
   ema2: number;
   rsiP: number;
@@ -35,8 +35,8 @@ export interface BacktestParams {
   atrMult: number;          // ATR倍数（如 2 = 2x ATR）
   useVolume: boolean;       // 成交量确认
   volThreshold: number;     // 成交量倍数阈值（如 1.2 = 需大于平均量的120%）
-  startTime?: string;
-  endTime?: string;
+  startTime?: string;      // "日期范围" 模式使用 (YYYY-MM-DD)
+  endTime?: string;        // "日期范围" 模式使用 (YYYY-MM-DD)
 }
 
 export interface TradeLog {
