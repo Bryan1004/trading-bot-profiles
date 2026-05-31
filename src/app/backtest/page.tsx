@@ -10,6 +10,8 @@ import type { BacktestParams, BacktestResult, TradeLog, BacktestChartData } from
 
 const DEF: BacktestParams = { ...DEFAULT_PARAMS };
 
+type DataMode = 'limit' | 'range';
+
 // ── Page ───────────────────────────────────────────────────────────────────────
 export default function BacktestPage() {
   const [p, setP]           = useState<BacktestParams>(DEF);
@@ -17,6 +19,8 @@ export default function BacktestPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError]   = useState('');
   const [exchange, setExchange] = useState('bybit');
+  const [dataMode, setDataMode] = useState<DataMode>('limit');
+  const [dataInfo, setDataInfo] = useState<{ total: number; coverDays: number } | null>(null);
 
   // 初始化时读取用户设置的交易所
   useEffect(() => {
@@ -28,18 +32,32 @@ export default function BacktestPage() {
   const set = (k: keyof BacktestParams, v: string | number) => setP(prev => ({ ...prev, [k]: v }));
 
   const run = async () => {
-    setLoading(true); setError(''); setResult(null);
+    setLoading(true); setError(''); setResult(null); setDataInfo(null);
     try {
-      // 通过服务端代理获取 K 线（避免浏览器端 CORS/超时问题）
-      const params = new URLSearchParams({
-        exchange, symbol: p.symbol, interval: p.interval, limit: String(p.limit)
-      });
-      if (p.startTime) { const ts = new Date(p.startTime).getTime(); if (!isNaN(ts)) params.set('start', String(ts)); }
-      if (p.endTime) { const ts = new Date(p.endTime).getTime(); if (!isNaN(ts)) params.set('end', String(ts)); }
+      const params = new URLSearchParams({ exchange, symbol: p.symbol, interval: p.interval });
+
+      if (dataMode === 'range') {
+        // 日期范围模式：传 start+end，后端自动分页拉全部
+        if (!p.startTime || !p.endTime) throw new Error('请选择开始和结束日期');
+        const startTs = new Date(p.startTime).getTime();
+        const endTs = new Date(p.endTime).getTime() + 86_400_000 - 1; // 结束日期包含当天
+        if (isNaN(startTs) || isNaN(endTs)) throw new Error('日期格式错误');
+        if (endTs <= startTs) throw new Error('结束日期必须晚于开始日期');
+        params.set('start', String(startTs));
+        params.set('end', String(endTs));
+      } else {
+        // K线数模式：只传 limit
+        params.set('limit', String(p.limit));
+      }
+
       const res = await fetch(`/api/klines?${params}`);
       if (!res.ok) throw new Error(`K线获取失败: ${res.status}`);
       const json = await res.json();
       const klines = (json.klines as any[]).map((k: any) => [k.time, k.open, k.high, k.low, k.close, k.volume] as number[]);
+
+      if (klines.length < 60) throw new Error(`数据量不足：仅获取到 ${klines.length} 根K线，至少需要 60 根才能计算指标`);
+
+      setDataInfo({ total: json.total || klines.length, coverDays: json.coverDays || 0 });
       setResult(runBacktest(klines, p));
     } catch (e: unknown) { setError(e instanceof Error ? e.message : '未知错误'); }
     finally { setLoading(false); }
@@ -70,20 +88,44 @@ export default function BacktestPage() {
             <label className="form-label">交易对</label>
             <input className="form-input" value={p.symbol} onChange={e => set('symbol', e.target.value.toUpperCase())} />
           </div>
-          <div className="form-row">
-            <div className="form-group">
-              <label className="form-label">周期</label>
-              <select className="form-select" value={p.interval} onChange={e => set('interval', e.target.value)}>
-                {['15m','30m','1h','4h','1d'].map(v => <option key={v}>{v}</option>)}
-              </select>
-            </div>
+          <div className="form-group">
+            <label className="form-label">周期</label>
+            <select className="form-select" value={p.interval} onChange={e => set('interval', e.target.value)}>
+              {['15m','30m','1h','4h','1d'].map(v => <option key={v}>{v}</option>)}
+            </select>
+          </div>
+
+          <div className="divider" />
+          <div style={{ fontSize: 11, color: '#60a5fa', fontWeight: 600, padding: '4px 0 2px' }}>📈 数据范围</div>
+          <div className="form-row" style={{ marginBottom: 8 }}>
+            <button
+              className={`btn ${dataMode === 'limit' ? 'btn-primary' : ''}`}
+              style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '6px 8px' }}
+              onClick={() => setDataMode('limit')}
+            >最近 N 根</button>
+            <button
+              className={`btn ${dataMode === 'range' ? 'btn-primary' : ''}`}
+              style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '6px 8px' }}
+              onClick={() => setDataMode('range')}
+            >日期范围</button>
+          </div>
+
+          {dataMode === 'limit' ? (
             <div className="form-group">
               <label className="form-label">K线数</label>
               <select className="form-select" value={p.limit} onChange={e => set('limit', +e.target.value)}>
                 {[200,500,1000].map(v => <option key={v} value={v}>{v}</option>)}
               </select>
             </div>
-          </div>
+          ) : (
+            <div>
+              <F label="开始日期" k="startTime" type="date" />
+              <F label="结束日期" k="endTime" type="date" />
+              <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 4 }}>
+                将自动拉取范围内所有K线（无上限限制）
+              </div>
+            </div>
+          )}
 
           <div className="divider" />
           <div className="form-row"><F label="EMA 快" k="ema1" /><F label="EMA 慢" k="ema2" /></div>
@@ -95,17 +137,20 @@ export default function BacktestPage() {
           <div style={{ fontSize: 11, color: '#f59e0b', fontWeight: 600, padding: '4px 0 2px' }}>📡 ADX 趋势强度过滤器</div>
           <div className="form-row"><F label="ADX 周期" k="adxPeriod" /><F label="ADX 阈值" k="adxMin" /></div>
           <div className="divider" />
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, padding: '4px 0 2px' }}>📅 时间范围 (可选)</div>
-          <div style={{ marginTop: 8 }}>
-            <F label="开始日期" k="startTime" type="date" />
-            <F label="结束日期" k="endTime" type="date" />
-          </div>
           <div className="form-row"><F label="风险 %" k="riskPct" step={0.1} /><F label="初始资金" k="capital" /></div>
 
           <button className="btn btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: 4 }} onClick={run} disabled={loading}>
             {loading ? <><span className="spinner" /> 运行中...</> : '▶ 运行回测'}
           </button>
           {error && <div style={{ marginTop: 8, fontSize: 12, color: 'var(--accent-red)', padding: '6px 10px', background: 'var(--accent-red-dim)', borderRadius: 6 }}>⚠ {error}</div>}
+
+          {/* 数据量提示 */}
+          {dataInfo && (
+            <div style={{ marginTop: 8, padding: '8px 10px', background: 'var(--bg-hover)', borderRadius: 6, fontSize: 11, color: 'var(--text-secondary)' }}>
+              📊 共获取 <b style={{ color: 'var(--text-primary)' }}>{dataInfo.total}</b> 根 {p.interval} K线
+              {dataInfo.coverDays > 0 && <>，覆盖 <b style={{ color: 'var(--text-primary)' }}>{dataInfo.coverDays}</b> 天</>}
+            </div>
+          )}
 
           {/* 策略说明 */}
           <div style={{ marginTop: 16, padding: '10px 12px', background: 'var(--bg-hover)', borderRadius: 8, fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.7 }}>
