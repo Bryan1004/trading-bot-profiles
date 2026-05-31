@@ -209,12 +209,15 @@ export function computeSignal(
   config: SignalConfig = DEFAULT_SIGNAL_CONFIG,
 ): SignalResult {
   const closes: number[] = klines.map(k => k[4]);
+  const highs: number[]  = klines.map(k => k[2]);
+  const lows: number[]   = klines.map(k => k[3]);
   const last = closes.length - 1;
 
   const e20Arr = computeEMA(closes, config.emaFast);
   const e55Arr = computeEMA(closes, config.emaSlow);
   const rsiArr = computeRSI(closes);
   const { dif, dea, hist } = computeMACD(closes);
+  const adxArr = computeADX(highs, lows, closes, config.adxPeriod || 14);
 
   const price    = closes[last];
   const ema20    = e20Arr[last];
@@ -223,6 +226,7 @@ export function computeSignal(
   const macdDif  = dif[last];
   const macdDea  = dea[last];
   const macdHist = hist[last];
+  const adx      = adxArr[last] || 0;
 
   const bullTrend   = ema20 > ema55;
   const bearTrend   = ema20 < ema55;
@@ -233,27 +237,32 @@ export function computeSignal(
   const safeDeviation = deviationPct <= config.maxDeviationPct;
   const rsiSafeForLong  = rsi < config.rsiOverbought;
   const rsiSafeForShort = rsi > config.rsiOversold;
+  const adxOk = (config.adxMin || 0) <= 0 || adx >= (config.adxMin || 0);
 
   let signal: Signal = 'NONE';
   let signalReason = '无信号：趋势与MACD状态不匹配';
 
   if (bullTrend && macdGolden) {
-    if (!safeDeviation) {
+    if (!adxOk) {
+      signalReason = `拒绝做多：ADX ${adx.toFixed(1)} < ${config.adxMin || 20}，趋势强度不足`;
+    } else if (!safeDeviation) {
       signalReason = `拒绝做多：当前价偏离均线过远 (${deviationPct.toFixed(2)}% > ${config.maxDeviationPct}%)，防止追高`;
     } else if (!rsiSafeForLong) {
       signalReason = `拒绝做多：RSI 已超买 (${rsi.toFixed(1)} > ${config.rsiOverbought})，等待回调`;
     } else {
       signal = 'LONG';
-      signalReason = '安全捕捉：EMA多头 + MACD多头 + 乖离正常 + RSI健康';
+      signalReason = '安全捕捉：EMA多头 + MACD多头 + ADX趋势确认 + 乖离正常 + RSI健康';
     }
   } else if (bearTrend && macdDeath) {
-    if (!safeDeviation) {
+    if (!adxOk) {
+      signalReason = `拒绝做空：ADX ${adx.toFixed(1)} < ${config.adxMin || 20}，趋势强度不足`;
+    } else if (!safeDeviation) {
       signalReason = `拒绝做空：当前价偏离均线过远 (${deviationPct.toFixed(2)}% > ${config.maxDeviationPct}%)，防止追跌`;
     } else if (!rsiSafeForShort) {
       signalReason = `拒绝做空：RSI 已超卖 (${rsi.toFixed(1)} < ${config.rsiOversold})，等待反弹`;
     } else {
       signal = 'SHORT';
-      signalReason = '安全捕捉：EMA空头 + MACD空头 + 乖离正常 + RSI健康';
+      signalReason = '安全捕捉：EMA空头 + MACD空头 + ADX趋势确认 + 乖离正常 + RSI健康';
     }
   }
 
@@ -262,6 +271,7 @@ export function computeSignal(
     { label: `EMA20 < EMA55 — 空头排列（做空用）`, met: bearTrend },
     { label: `MACD 处于多头状态：DIF > DEA`, met: macdGolden },
     { label: `MACD 处于空头状态：DIF < DEA`, met: macdDeath },
+    { label: `ADX 趋势强度 ${adx.toFixed(1)} ≥ ${config.adxMin || 20}`, met: adxOk },
     { label: `防追高保护：偏离度 ${deviationPct.toFixed(2)}% ≤ ${config.maxDeviationPct}%`, met: safeDeviation },
     { label: `RSI 安全范围 (当前 ${rsi.toFixed(1)})`, met: bearTrend ? rsiSafeForShort : rsiSafeForLong },
   ];

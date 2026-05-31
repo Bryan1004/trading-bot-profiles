@@ -528,13 +528,14 @@ export async function POST(req: Request) {
     // 从 Bybit 返回值取实际成交均价（不是 K线收盘价）
     const actualFillPrice = parseFloat(orderRes.result?.avgPrice) || price;
 
-    // 5.1 加仓后：重新获取仓位均价，按均价设置整体止损
+    // 5.1 加仓后：重新获取仓位均价，按均价设置整体止损 + 取消旧TP重挂
     if (isPyramiding) {
       try {
         const newPosRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/list', { category: 'linear', symbol });
         const newPos = (newPosRes.result?.list || []).find((p: any) => parseFloat(p.size) > 0);
         if (newPos) {
           const newAvgPrice = parseFloat(newPos.avgPrice || '0');
+          const newTotalQty = parseFloat(newPos.size || '0');
           // 基于合并后的均价重新计算止损位
           slPrice = isLong ? newAvgPrice * (1 - slPct / 100) : newAvgPrice * (1 + slPct / 100);
           
@@ -550,13 +551,73 @@ export async function POST(req: Request) {
           } else {
             console.error(`[Pyramid SL] 设置止损失败: ${slRes.retMsg}`);
           }
+
+          // ── 取消旧 TP 订单，按新均价重新挂 ──
+          try {
+            // 查询当前所有活跃的 reduceOnly 限价单（即旧的 TP 单）
+            const openOrdersRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/order/realtime', {
+              category: 'linear', symbol, openOnly: '0'
+            });
+            if (openOrdersRes.retCode === 0) {
+              const tpOrders = (openOrdersRes.result?.list || []).filter((o: any) =>
+                o.reduceOnly === true && o.orderType === 'Limit' && o.orderLinkId?.includes('TB_TP_')
+              );
+              // 逐一取消旧 TP 订单
+              for (const tpOrder of tpOrders) {
+                await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/cancel', {
+                  category: 'linear', symbol, orderId: tpOrder.orderId
+                });
+                console.log(`[Pyramid TP] 取消旧TP订单: ${tpOrder.orderId}`);
+              }
+            }
+
+            // 按新均价重新计算 TP 价格和数量
+            const tpPctVal = settings.tpPct || 2;
+            const tpQtyPctVal = settings.tpQtyPct || 50;
+            const tsPctVal = settings.tsPct || 1;
+            const newTpPrice = isLong ? newAvgPrice * (1 + tpPctVal / 100) : newAvgPrice * (1 - tpPctVal / 100);
+            const newTpQty = Math.floor(newTotalQty * (tpQtyPctVal / 100) / qtyStep) * qtyStep;
+            const newTsDist = newTpPrice * (tsPctVal / 100);
+
+            // 重新挂 TP 限价单
+            if (newTpQty >= minQty) {
+              const tpRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+                category: 'linear', symbol,
+                side: isLong ? 'Sell' : 'Buy',
+                orderType: 'Limit',
+                price: newTpPrice.toFixed(1),
+                qty: newTpQty.toString(),
+                reduceOnly: true,
+                timeInForce: 'GTC',
+                orderLinkId: `TB_TP_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
+              });
+              if (tpRes.retCode === 0) {
+                console.log(`[Pyramid TP] 按新均价 $${newAvgPrice.toFixed(2)} 重挂TP → $${newTpPrice.toFixed(1)}, qty=${newTpQty}`);
+              } else {
+                console.error(`[Pyramid TP] 重挂TP失败: ${tpRes.retMsg}`);
+              }
+            }
+
+            // 重设移动止损（基于新 TP 价格）
+            const tsRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
+              category: 'linear', symbol,
+              trailingStop: newTsDist.toFixed(1),
+              activePrice: newTpPrice.toFixed(1),
+              positionIdx: 0
+            });
+            if (tsRes.retCode === 0) {
+              console.log(`[Pyramid TS] 重设移动止损: 激活价 $${newTpPrice.toFixed(1)}, 回撤 $${newTsDist.toFixed(1)}`);
+            }
+          } catch (tpErr) {
+            console.error('[Pyramid TP/TS] 重设止盈/移动止损异常:', tpErr);
+          }
         }
       } catch (e) {
         console.error('[Pyramid SL] 重设止损异常:', e);
       }
     }
 
-    // 6. Setup Partial TP & Trailing Stop
+    // 6. Setup Partial TP & Trailing Stop (首次建仓才执行，加仓在 5.1 中已处理)
     const tpPct = settings.tpPct || 2;
     const tpQtyPct = settings.tpQtyPct || 50;
     const tsPct = settings.tsPct || 1;
@@ -566,34 +627,39 @@ export async function POST(req: Request) {
     const tsDist = tpPrice * (tsPct / 100);  // 基于 TP 触发价算，移动止损在到达 tpPrice 后才激活
 
     let tpMsg = '';
-    // Place Limit ReduceOnly Order for TP1
-    if (tpQty >= 0.001) {
-      const tpRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+
+    if (!isPyramiding) {
+      // Place Limit ReduceOnly Order for TP1
+      if (tpQty >= 0.001) {
+        const tpRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/order/create', {
+          category: 'linear',
+          symbol,
+          side: isLong ? 'Sell' : 'Buy',
+          orderType: 'Limit',
+          price: tpPrice.toFixed(1),
+          qty: tpQty.toString(),
+          reduceOnly: true,
+          timeInForce: 'GTC',
+          orderLinkId: `TB_TP_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
+        });
+        if (tpRes.retCode === 0) {
+          tpMsg += `\n🎯 分批止盈: ${tpQty} ${symbol} @ $${tpPrice.toFixed(1)} (${tpPct}%)`;
+        }
+      }
+
+      // Configure Trailing Stop
+      const tsRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
         category: 'linear',
         symbol,
-        side: isLong ? 'Sell' : 'Buy',
-        orderType: 'Limit',
-        price: tpPrice.toFixed(1), // Bybit linear BTCUSDT accepts 1 decimals
-        qty: tpQty.toString(),
-        reduceOnly: true,
-        timeInForce: 'GTC',
-        orderLinkId: `TB_TP_${process.env.NODE_ENV === 'production' ? 'SVR' : 'LOC'}_${intervalStr}_${Date.now()}`
+        trailingStop: tsDist.toFixed(1),
+        activePrice: tpPrice.toFixed(1),
+        positionIdx: 0
       });
-      if (tpRes.retCode === 0) {
-        tpMsg += `\n🎯 分批止盈: ${tpQty} ${symbol} @ $${tpPrice.toFixed(1)} (${tpPct}%)`;
+      if (tsRes.retCode === 0) {
+        tpMsg += `\n🛡️ 移动止损: 激活价 $${tpPrice.toFixed(1)}, 回撤 $${tsDist.toFixed(1)} (${tsPct}%)离场`;
       }
-    }
-
-    // Configure Trailing Stop
-    const tsRes = await requestBybit(validUrl, apiKey, apiSecret, 'POST', '/v5/position/trading-stop', {
-      category: 'linear',
-      symbol,
-      trailingStop: tsDist.toFixed(1),
-      activePrice: tpPrice.toFixed(1),
-      positionIdx: 0
-    });
-    if (tsRes.retCode === 0) {
-      tpMsg += `\n🛡️ 移动止损: 激活价 $${tpPrice.toFixed(1)}, 回撤 $${tsDist.toFixed(1)} (${tsPct}%)离场`;
+    } else {
+      tpMsg = '\n🔺 加仓完成，TP/SL/TS 已按新均价重设';
     }
 
     // 7. Persist execution lock & Notify

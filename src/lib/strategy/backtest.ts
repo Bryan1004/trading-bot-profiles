@@ -213,9 +213,9 @@ export function runBacktest(raw: number[][], p: BacktestParams): BacktestResult 
       let exitReason = '';
       let exitPrice  = price;
 
-      // ── 1. 信号反转 → 平仓 + 反手 ──
-      const reversal = (pos.side === 'LONG' && entryShort)
-                    || (pos.side === 'SHORT' && entryLong);
+      // ── 1. 信号反转 → 平仓 + 反手（对齐实盘：用持续状态判定，不要求交叉）──
+      const reversal = (pos.side === 'LONG' && continuousShort && sig.macdCrossDown)
+                    || (pos.side === 'SHORT' && continuousLong && sig.macdCrossUp);
 
       if (reversal) {
         const pnl = closeTrade(pos, price, '信号反转', ts[i], trades, markers);
