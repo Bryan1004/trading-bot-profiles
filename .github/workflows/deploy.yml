@@ -1,84 +1,41 @@
-name: Build & Deploy
+name: Full Deployment
 
 on:
   push:
-    branches: [hermes, main]
-  workflow_dispatch:
-    inputs:
-      branch:
-        description: Branch to deploy
-        required: true
-        default: hermes
+    branches:
+      - main  # 仅在推送到 main 分支时触发
 
 jobs:
-  build:
-    name: Build Next.js (remote runner)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.branch || github.ref_name }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - run: npm ci
-
-      # 在 GitHub 的大内存 runner 上构建，彻底解决 OOM
-      - name: Production build
-        run: NODE_ENV=production npx next build --no-lint
-        env:
-          NODE_OPTIONS: --max-old-space-size=3072
-
-      # 只打包构建产物（服务器已有 node_modules 和源码）
-      - name: Package build output
-        run: tar czf next-build.tar.gz .next-prod/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: next-build
-          path: next-build.tar.gz
-          retention-days: 3
-
   deploy:
-    name: Deploy to server
-    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: next-build
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
-      - name: Upload build to server
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          port: ${{ secrets.SERVER_PORT || 22 }}
-          source: next-build.tar.gz
-          target: /tmp/
-          strip_components: 0
+      - name: Deploy to Server via SSH
 
-      - name: Extract & restart
-        uses: appleboy/ssh-action@v1.2.1
+      
+        uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT || 22 }}
           script: |
-            set -e
-            cd /home/ubuntu/trading-bot-panel
-            tar xzf /tmp/next-build.tar.gz --overwrite
-            rm -f /tmp/next-build.tar.gz
-            sudo systemctl restart trading-bot
-            echo "Waiting for service..."
-            sleep 3
-            curl -s -o /dev/null -w "Health check: HTTP %{http_code}\n" http://localhost:3000/ || echo "⚠️ Health check failed — check service status manually"
+            # 进入项目目录
+            cd ${{ secrets.SERVER_PROJECT_PATH }}
+            
+            # 拉取最新代码
+            git pull origin main
+            
+            # 1. 预构建新镜像 (此时旧容器仍在运行，不影响业务)
+            docker compose build
+            
+            # 2. 停止旧服务
+            docker compose down
+            
+            # 3. 立即启动新服务
+            docker compose up -d
+            
+            # 清理无用的镜像缓存
+            docker image prune -f
