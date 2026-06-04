@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { fetchKlines, fetchHistoricalKlines, type Exchange } from '@/lib/klines';
 import { generateTradeCardImage, type EntryCardData, type ExitCardData } from '@/lib/trade-card';
 import { computeEMA, computeRSI, computeMACD } from '@/lib/indicators';
+import { computeSignal } from '@/lib/strategy/signals';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
@@ -246,6 +247,28 @@ export async function POST(req: Request) {
     const { symbol, signal, price, interval } = body;
     const intervalStr = interval || '未知';
 
+    // ── 独立信号验证（execute 调 signals.ts 交叉验证） ──
+    try {
+      const exchange: Exchange = settings.exchange || 'bybit';
+      const verifyKlines = await fetchKlines(exchange, symbol, intervalStr === '未知' ? '4h' : intervalStr, { limit: 500 });
+      if (verifyKlines.length >= 60) {
+        const sigResult = computeSignal(verifyKlines);
+        if (sigResult.signal !== signal) {
+          console.log(`[Execute Verify] ${symbol}: monitor sent "${signal}" but signals.ts computed "${sigResult.signal}" (reason: ${sigResult.signalReason}) — rejecting for safety`);
+          return NextResponse.json({
+            rejected: true,
+            reason: `信号独立验证不通过: monitor=${signal}, signals.ts=${sigResult.signal} (${sigResult.signalReason})`,
+            sigVerification: { monitor: signal, computed: sigResult.signal, reason: sigResult.signalReason },
+          });
+        }
+        console.log(`[Execute Verify] ${symbol}: signal "${signal}" validated ✓ (deviation=${(sigResult.deviationPct as any)?.toFixed?.(2) || '?'}%)`);
+      } else {
+        console.warn(`[Execute Verify] ${symbol}: K-line data insufficient (${verifyKlines.length}), skipping verification`);
+      }
+    } catch (verifyErr: any) {
+      console.error(`[Execute Verify] ${symbol}: verification error (${verifyErr.message}), proceeding anyway`);
+    }
+
     const settings = readSettings();
     if (!settings.botActive) return NextResponse.json({ ignored: true, reason: 'Bot is disabled globally' });
     const { apiKey, apiSecret, riskPct = 1, slPct = 2, tgToken, tgChatId } = settings;
@@ -329,6 +352,33 @@ export async function POST(req: Request) {
         if (closeRes.retCode !== 0) {
           if (tgToken && tgChatId) sendTelegram(tgToken, tgChatId, `⚠️ TradingBot 尝试反手平仓(${currentSide})失败: \n${closeRes.retMsg}`);
           return NextResponse.json({ error: `Reversal Close Failed: ${closeRes.retMsg}` }, { status: 500 });
+        }
+
+        // ── Market 订单平仓写 position_events ──
+        try {
+          const actualClosePrice = parseFloat(closeRes.result?.avgPrice) || price;
+          const avgEntryPrice = parseFloat(openPos.avgPrice || '0');
+          const posQty = parseFloat(openPos.size || '0');
+          const revPnl = actualClosePrice && avgEntryPrice && posQty
+            ? (currentSide === 'LONG' ? -1 : 1) * (actualClosePrice - avgEntryPrice) * posQty
+            : 0;
+          const revPnlPct = avgEntryPrice > 0 ? ((actualClosePrice - avgEntryPrice) / avgEntryPrice * 100 * (currentSide === 'LONG' ? -1 : 1)) : 0;
+          const dir = path.dirname(POS_EVENTS_PATH);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          const exitEntry = JSON.stringify({
+            eventType: 'exit',
+            timestamp: new Date().toISOString(),
+            symbol, side: currentSide === 'LONG' ? 'LONG' : 'SHORT',
+            entryPrice: avgEntryPrice, exitPrice: actualClosePrice,
+            qty: posQty, pnl: revPnl, pnlPct: revPnlPct,
+            exitReason: '趋势反转反手平仓',
+            orderType: 'Market',
+            environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+          }) + '\n';
+          fs.appendFileSync(POS_EVENTS_PATH, exitEntry, 'utf-8');
+          console.log(`[PosEvent] Reversal exit written: ${symbol} ${posQty} @ ${actualClosePrice}`);
+        } catch (peErr) {
+          console.error('[PosEvent] Failed to write reversal exit:', peErr);
         }
 
         // 发送离场分析图片到 TG

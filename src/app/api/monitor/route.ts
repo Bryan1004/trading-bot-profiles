@@ -157,12 +157,63 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
   const notified = readExitNotified();
   const now = Date.now();
 
-    // Compare: find closed positions
+    // Compare: find closed or partially closed positions
     for (const last of lastPositions) {
       const stillOpen = currentPositions.find(p => p.symbol === last.symbol && p.size > 0);
-      if (stillOpen) continue; // still holding
+      if (stillOpen) {
+        // ── Partial closure (e.g. trailing stop Market order) ──
+        if (stillOpen.size >= last.size * 0.999) continue; // size unchanged (within float tolerance)
+        const closedQty = last.size - stillOpen.size;
+        if (closedQty <= 0) continue;
+        // Check if we already notified THIS partial chunk
+        const partialKey = `${last.symbol}_${last.side}_PARTIAL_${closedQty.toFixed(8)}`;
+        if (notified.has(partialKey)) continue;
 
-      // Position was closed — check if we already notified
+        try {
+          const endTs = now;
+          const startTs = now - 7 * 24 * 60 * 60 * 1000;
+          const closedRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', {
+            category: 'linear', symbol: last.symbol, limit: '10',
+            startTime: String(startTs), endTime: String(endTs),
+          });
+          let exitPnl = 0;
+          let exitPrice = stillOpen.markPrice || 0;
+          let exitType = '部分平仓';
+          if (closedRes.retCode === 0 && closedRes.result?.list?.length) {
+            const recent = closedRes.result.list[0];
+            exitPnl = parseFloat(recent.closedPnl || '0');
+            exitPrice = parseFloat(recent.avgExitPrice || '0') || exitPrice;
+            exitType = recent.orderType === 'Market' ? '止损/TS' : '部分止盈';
+          }
+          const isLong = last.side === 'Buy';
+          const side = isLong ? 'LONG' : 'SHORT';
+          const estPnlPct = last.avgPrice > 0 ? ((exitPrice - last.avgPrice) / last.avgPrice) * 100 * (isLong ? 1 : -1) : 0;
+          // ── 写入仓位事件（部分平仓） ──
+          try {
+            const dir = path.dirname(POS_EVENTS_PATH);
+            if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+            const exitEntry = JSON.stringify({
+              eventType: 'exit',
+              timestamp: new Date().toISOString(),
+              symbol: last.symbol, side,
+              entryPrice: last.avgPrice, exitPrice,
+              qty: closedQty, pnl: exitPnl, pnlPct: estPnlPct,
+              exitReason: exitType,
+              partial: true,
+              environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+            }) + '\n';
+            fs.appendFileSync(POS_EVENTS_PATH, exitEntry, 'utf-8');
+          } catch (peErr) {
+            console.error('[PosEvent] Failed to write partial exit:', peErr);
+          }
+          notified.add(partialKey);
+        } catch (e: any) {
+          console.error(`[Monitor Exit] Error processing partial close for ${last.symbol}:`, e.message);
+        }
+        continue;
+      }
+
+      // Full position closure
       const notifyKey = `${last.symbol}_${last.side}_${last.size}`;
       if (notified.has(notifyKey)) continue;
 
