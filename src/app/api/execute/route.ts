@@ -247,28 +247,6 @@ export async function POST(req: Request) {
     const { symbol, signal, price, interval } = body;
     const intervalStr = interval || '未知';
 
-    // ── 独立信号验证（execute 调 signals.ts 交叉验证） ──
-    try {
-      const exchange: Exchange = settings.exchange || 'bybit';
-      const verifyKlines = await fetchKlines(exchange, symbol, intervalStr === '未知' ? '4h' : intervalStr, { limit: 500 });
-      if (verifyKlines.length >= 60) {
-        const sigResult = computeSignal(verifyKlines);
-        if (sigResult.signal !== signal) {
-          console.log(`[Execute Verify] ${symbol}: monitor sent "${signal}" but signals.ts computed "${sigResult.signal}" (reason: ${sigResult.signalReason}) — rejecting for safety`);
-          return NextResponse.json({
-            rejected: true,
-            reason: `信号独立验证不通过: monitor=${signal}, signals.ts=${sigResult.signal} (${sigResult.signalReason})`,
-            sigVerification: { monitor: signal, computed: sigResult.signal, reason: sigResult.signalReason },
-          });
-        }
-        console.log(`[Execute Verify] ${symbol}: signal "${signal}" validated ✓ (deviation=${(sigResult.deviationPct as any)?.toFixed?.(2) || '?'}%)`);
-      } else {
-        console.warn(`[Execute Verify] ${symbol}: K-line data insufficient (${verifyKlines.length}), skipping verification`);
-      }
-    } catch (verifyErr: any) {
-      console.error(`[Execute Verify] ${symbol}: verification error (${verifyErr.message}), proceeding anyway`);
-    }
-
     const settings = readSettings();
     if (!settings.botActive) return NextResponse.json({ ignored: true, reason: 'Bot is disabled globally' });
     const { apiKey, apiSecret, riskPct = 1, slPct = 2, tgToken, tgChatId } = settings;
