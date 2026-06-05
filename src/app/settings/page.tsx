@@ -416,20 +416,23 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <div className="form-group grid-2">
+          <div className="form-group grid-2" style={{ alignItems: 'start' }}>
             <div style={{ gridColumn: '1 / -1' }}>
               <label className="form-label" style={{ borderBottom: '1px dashed var(--border)', paddingBottom: 8, marginBottom: 8 }}>🛡️ ATR 动态止损（可选）</label>
             </div>
             <div>
-              <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" checked={settings.useAtrSl ?? false} onChange={e => set('useAtrSl', e.target.checked)} style={{ width: 16, height: 16, cursor: 'pointer' }} />
-                启用 ATR 止损
-              </label>
+              <label className="form-label">ATR 止损</label>
+              <div style={{ display: 'flex', alignItems: 'center', height: 38 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', margin: 0 }}>
+                  <input type="checkbox" checked={settings.useAtrSl ?? false} onChange={e => set('useAtrSl', e.target.checked)} style={{ width: 16, height: 16, cursor: 'pointer' }} />
+                  <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>启用 ATR 止损</span>
+                </label>
+              </div>
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>替代固定%止损，根据波动率动态计算</div>
             </div>
             <div>
               <label className="form-label">ATR 倍数</label>
-              <input type="number" className="form-input" step="0.1" min="0.5" max="5" value={settings.atrMult ?? 2} onChange={e => set('atrMult', +e.target.value)} />
+              <input type="number" className="form-input" style={{ height: 38 }} step="0.1" min="0.5" max="5" value={settings.atrMult ?? 2} onChange={e => set('atrMult', +e.target.value)} />
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>止损距离 = ATR × 此倍数</div>
             </div>
           </div>
