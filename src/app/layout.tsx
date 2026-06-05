@@ -6,9 +6,7 @@ export const metadata: Metadata = {
   title: "TradingBot Panel",
   description: "EMA20 + EMA55 + RSI + MACD Trend Pullback Strategy Dashboard",
   icons: {
-    icon: "/favicon.ico?v=2",
-    shortcut: "/favicon.ico?v=2",
-    apple: "/apple-touch-icon.png?v=2",
+    apple: "/apple-touch-icon.png",
   },
 };
 
