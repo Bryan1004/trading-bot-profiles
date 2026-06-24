@@ -5,6 +5,7 @@ import path from 'path';
 import crypto from 'crypto';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
+const EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
 
 function readSettings(): Record<string, any> {
   try {
@@ -92,9 +93,28 @@ export async function GET() {
       totalPositionValue += Math.abs(parseFloat(pos.size)) * parseFloat(pos.markPrice || '0');
     }
 
-    // 3. Closed PnL (last 10)
-    const pnlRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', { category: 'linear', limit: '10' });
-    const closedTrades = pnlRes.result?.list || [];
+    // 3. Closed PnL — 分 4 个 7 天窗口拉取（同 positions 页面的做法，DEMO 需要窗口才能返回数据）
+    const windowMs = 7 * 24 * 60 * 60 * 1000;
+    const allClosedTrades: any[] = [];
+    let currentEnd = Date.now();
+    for (let w = 0; w < 4; w++) {
+      const segStart = currentEnd - windowMs + 60_000;
+      const pnlRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', {
+        category: 'linear', limit: '50',
+        startTime: segStart.toString(), endTime: currentEnd.toString(),
+      });
+      if (pnlRes.retCode === 0 && pnlRes.result?.list) {
+        allClosedTrades.push(...pnlRes.result.list);
+      }
+      currentEnd = segStart - 60_000;
+    }
+    // 去重（按 orderId）
+    const seen = new Set<string>();
+    const closedTrades = allClosedTrades.filter((t: any) => {
+      if (seen.has(t.orderId)) return false;
+      seen.add(t.orderId);
+      return true;
+    });
 
     // ── Peak equity tracking ──
     let peakEquity = settings.peakEquity as number || currentEquity;
@@ -161,12 +181,37 @@ export async function GET() {
     // ── 30-day cumulative PnL ──
     const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
     let monthPnL = 0;
+
+    // 先尝试 Bybit API（LIVE 环境走这个）
     for (const t of closedTrades) {
       const ts = parseInt(t.createdTime || '0');
       if (ts >= thirtyDaysAgo) {
         monthPnL += parseFloat(t.closedPnl ?? t.realisedPnl ?? '0');
       }
     }
+
+    // 如果 API 没返回数据（DEMO 环境 closed-pnl 为空），fallback 到本地文件
+    if (monthPnL === 0 && closedTrades.length === 0) {
+      try {
+        if (fs.existsSync(EVENTS_PATH)) {
+          const raw = fs.readFileSync(EVENTS_PATH, 'utf-8').trim();
+          if (raw) {
+            for (const line of raw.split('\n')) {
+              try {
+                const ev = JSON.parse(line);
+                if (ev.eventType === 'exit' && ev.pnl != null) {
+                  const ts = new Date(ev.timestamp).getTime();
+                  if (!isNaN(ts) && ts >= thirtyDaysAgo) {
+                    monthPnL += parseFloat(ev.pnl);
+                  }
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+    }
+
     const monthLossPct = currentEquity > 0 ? (Math.abs(monthPnL) / currentEquity) * 100 : 0;
     const monthLossTriggered = monthPnL < 0 && monthLossPct >= MAX_MONTH_LOSS_PCT;
 

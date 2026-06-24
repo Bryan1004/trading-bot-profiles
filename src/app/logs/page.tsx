@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { globalCache } from '@/lib/cache';
 
 interface Trade {
@@ -101,11 +101,32 @@ export default function LogsPage() {
   const filteredTrades = showFunding ? trades : trades.filter(t => t.execType !== 'Funding' && t.execType !== 'Settle');
   const filteredEvents = symbol ? events.filter(e => e.symbol === symbol) : events;
 
+  // ── 信号摘要 ──
+  const signalSummary = useMemo(() => {
+    const entries = events.filter(e => e.eventType === 'entry');
+    const exits = events.filter(e => e.eventType === 'exit');
+    const winExits = exits.filter(e => (e.pnl ?? 0) > 0);
+    const lossExits = exits.filter(e => (e.pnl ?? 0) < 0);
+    const gradeDist: Record<string, number> = {};
+    for (const e of entries) {
+      const g = e.grade || '?';
+      gradeDist[g] = (gradeDist[g] || 0) + 1;
+    }
+    const sortedGrades = Object.entries(gradeDist).sort((a, b) => b[1] - a[1]);
+    return {
+      totalEntries: entries.length,
+      totalExits: exits.length,
+      winExits: winExits.length,
+      lossExits: lossExits.length,
+      gradeDist: sortedGrades,
+    };
+  }, [events]);
+
   return (
     <>
       <div className="page-header">
         <div className="header-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div><h2>交易日志</h2><p>策略事件记录 & 交易所原始执行记录</p></div>
+          <div><h2>交易日志</h2><p>策略事件 & 交易所原始成交</p></div>
           <button className="btn btn-outline" onClick={() => { fetchLogs(limit); fetchEvents(); }} disabled={loading}>
             {loading ? <><span className="spinner" /> 刷新中</> : '🔄 刷新'}
           </button>
@@ -128,60 +149,104 @@ export default function LogsPage() {
 
       {/* ── 策略日志 ── */}
       {tab === 'strategy' && (
-        <div className="card">
-          <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <select className="form-select" value={symbol} onChange={e => setSymbol(e.target.value)} style={{ width: 'auto', fontSize: 12, padding: '6px 32px 6px 12px', height: 'auto', cursor: 'pointer' }}>
-                <option value="">全部币种</option>
-                {symbols.map(s => <option key={s} value={s}>{s.replace('USDT', '')}</option>)}
-              </select>
-              <span>策略开/平仓事件 ({filteredEvents.length} 条)</span>
+        <>
+          {/* 信号摘要 */}
+          {signalSummary.totalEntries > 0 && (
+            <div className="card" style={{ marginBottom: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: 0 }}>
+                <div style={{ padding: '12px 14px', textAlign: 'center', borderRight: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>总信号</div>
+                  <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace' }}>{signalSummary.totalEntries}</div>
+                </div>
+                <div style={{ padding: '12px 14px', textAlign: 'center', borderRight: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>已平仓</div>
+                  <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace' }}>{signalSummary.totalExits}</div>
+                </div>
+                <div style={{ padding: '12px 14px', textAlign: 'center', borderRight: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>胜/负</div>
+                  <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: signalSummary.winExits >= signalSummary.lossExits ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                    {signalSummary.winExits}/{signalSummary.lossExits}
+                  </div>
+                </div>
+                <div style={{ padding: '12px 14px', textAlign: 'center', borderRight: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>胜率</div>
+                  <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: signalSummary.totalExits > 0 && (signalSummary.winExits / signalSummary.totalExits) > 0.5 ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                    {signalSummary.totalExits > 0 ? `${(signalSummary.winExits / signalSummary.totalExits * 100).toFixed(0)}%` : '-'}
+                  </div>
+                </div>
+                <div style={{ padding: '12px 14px', textAlign: 'center' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>Grade分布</div>
+                  <div style={{ fontSize: 12, fontFamily: 'JetBrains Mono, monospace' }}>
+                    {signalSummary.gradeDist.map(([g, c], i) => (
+                      <span key={g} style={{ marginRight: 6 }}>
+                        <span style={{ fontWeight: 700, color: g === 'A' ? 'var(--accent-green)' : g === 'B' ? '#3b82f6' : g === 'C' ? '#f59e0b' : 'var(--accent-red)' }}>{g}</span>
+                        <span style={{ color: 'var(--text-muted)' }}>{c}</span>
+                        {i < signalSummary.gradeDist.length - 1 ? ' · ' : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="card">
+            <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <select className="form-select" value={symbol} onChange={e => setSymbol(e.target.value)}
+                  style={{ width: 'auto', fontSize: 12, padding: '6px 32px 6px 12px', height: 'auto', cursor: 'pointer' }}>
+                  <option value="">全部币种</option>
+                  {symbols.map(s => <option key={s} value={s}>{s.replace('USDT', '')}</option>)}
+                </select>
+                <span>策略开/平仓事件 ({filteredEvents.length} 条)</span>
+              </div>
+            </div>
+            <div className="data-table-wrap" style={{ maxHeight: 600, overflowY: 'auto' }}>
+              <table className="data-table">
+                <thead><tr>
+                  <th style={{ width: 90, paddingRight: 6 }}>时间</th><th style={{ width: 55 }}>类型</th><th style={{ width: 70 }}>币种</th>
+                  <th style={{ width: 70 }}>方向</th><th style={{ width: 95 }}>执行价格</th><th style={{ width: 50 }}>数量</th>
+                  <th style={{ width: 50 }}>评分</th><th style={{ width: 130 }}>指标快照</th><th style={{ width: 95 }}>盈亏/原因</th>
+                </tr></thead>
+                <tbody>
+                  {filteredEvents.length === 0 ? (
+                    <tr><td colSpan={9} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>暂无策略事件记录</td></tr>
+                  ) : filteredEvents.map((e, i) => {
+                    const isEntry = e.eventType === 'entry';
+                    const isLongRaw = e.side === 'LONG' || e.side === 'Buy';
+                    const isLong = isEntry ? isLongRaw : !isLongRaw;
+                    const gradeColor = e.grade === 'A' ? 'var(--accent-green)' : e.grade === 'B' ? '#3b82f6' : e.grade === 'C' ? '#f59e0b' : 'var(--accent-red)';
+                    return (
+                      <tr key={i}>
+                        <td style={{ color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap', paddingRight: 6, overflow: 'hidden' }}>
+                          <div>{new Date(e.timestamp).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })}</div>
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                            {new Date(e.timestamp).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })}
+                            <span style={{ fontSize: 9, marginLeft: 1 }}>+8</span>
+                          </div>
+                        </td>
+                        <td>{isEntry ? (<span style={{ fontSize: 10, fontWeight: 600, padding: '2px 5px', borderRadius: 3, background: e.isPyramiding ? 'rgba(245,158,11,0.15)' : 'rgba(99,102,241,0.12)', color: e.isPyramiding ? '#f59e0b' : 'var(--accent-blue)' }}>{e.isPyramiding ? '加仓' : '建仓'}</span>) : (<span style={{ fontSize: 10, fontWeight: 600, padding: '2px 5px', borderRadius: 3, background: (e.pnl ?? 0) >= 0 ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.12)', color: (e.pnl ?? 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>平仓</span>)}</td>
+                        <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                          {e.symbol.replace('USDT', '')}
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>USDT</div>
+                        </td>
+                        <td style={{ color: isLong ? 'var(--accent-green)' : 'var(--accent-red)', fontWeight: 600 }}>{isLong ? '▲ 做多' : '▼ 做空'}</td>
+                        <td style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 }}>
+                          <div>${(isEntry ? e.price : e.exitPrice ?? e.price)?.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400, marginTop: 2 }}>{isEntry ? '开仓均价' : '平仓均价'}</div>
+                        </td>
+                        <td style={{ fontSize: 12 }}>{e.qty}</td>
+                        <td>{isEntry && e.grade ? (<span style={{ fontWeight: 700, fontSize: 13, color: gradeColor }}>{e.grade}<span style={{ fontSize: 9, color: 'var(--text-muted)', marginLeft: 2 }}>{e.score ?? ''}</span></span>) : '—'}</td>
+                        <td>{isEntry && e.indicators ? (<div style={{ fontSize: 10, lineHeight: 1.5, color: 'var(--text-secondary)' }}><span>EMA {e.indicators.ema20.toFixed(0)}/{e.indicators.ema55.toFixed(0)}</span><span style={{ marginLeft: 6 }}>RSI {e.indicators.rsi.toFixed(0)}</span><br /><span>偏离 {e.indicators.deviation.toFixed(2)}%</span><span style={{ marginLeft: 6 }}>MACD {e.indicators.macdDif > e.indicators.macdDea ? '📈' : '📉'}</span></div>) : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
+                        <td>{!isEntry ? (<div><div style={{ fontWeight: 600, fontSize: 12, color: (e.pnl ?? 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>{(e.pnl ?? 0) >= 0 ? '+' : ''}{(e.pnl ?? 0).toFixed(2)}</div><div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{e.exitReason}</div></div>) : (<span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{e.environment || ''}</span>)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
-          <div className="data-table-wrap" style={{ maxHeight: 600, overflowY: 'auto' }}>
-            <table className="data-table">
-              <thead><tr>
-                <th style={{ width: 90, paddingRight: 6 }}>时间</th><th style={{ width: 55 }}>类型</th><th style={{ width: 70 }}>币种</th>
-                <th style={{ width: 70 }}>方向</th><th style={{ width: 95 }}>执行价格</th><th style={{ width: 50 }}>数量</th>
-                <th style={{ width: 50 }}>评分</th><th style={{ width: 130 }}>指标快照</th><th style={{ width: 95 }}>盈亏/原因</th>
-              </tr></thead>
-              <tbody>
-                {filteredEvents.length === 0 ? (
-                  <tr><td colSpan={9} style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>暂无策略事件记录</td></tr>
-                ) : filteredEvents.map((e, i) => {
-                  const isEntry = e.eventType === 'entry';
-                  const isLong = e.side === 'LONG' || e.side === 'Buy';
-                  const gradeColor = e.grade === 'A' ? 'var(--accent-green)' : e.grade === 'B' ? '#3b82f6' : e.grade === 'C' ? '#f59e0b' : 'var(--accent-red)';
-                  return (
-                    <tr key={i}>
-                      <td style={{ color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap', paddingRight: 6, overflow: 'hidden' }}>
-                        <div>{new Date(e.timestamp).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })}</div>
-                        <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                          {new Date(e.timestamp).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })}
-                          <span style={{ fontSize: 9, marginLeft: 1 }}>+8</span>
-                        </div>
-                      </td>
-                      <td>{isEntry ? (<span style={{ fontSize: 10, fontWeight: 600, padding: '2px 5px', borderRadius: 3, background: e.isPyramiding ? 'rgba(245,158,11,0.15)' : 'rgba(99,102,241,0.12)', color: e.isPyramiding ? '#f59e0b' : 'var(--accent-blue)' }}>{e.isPyramiding ? '🔺加仓' : '🆕建仓'}</span>) : (<span style={{ fontSize: 10, fontWeight: 600, padding: '2px 5px', borderRadius: 3, background: (e.pnl ?? 0) >= 0 ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.12)', color: (e.pnl ?? 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>平仓</span>)}</td>
-                      <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
-                        {e.symbol.replace('USDT', '')}
-                        <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>USDT</div>
-                      </td>
-                      <td style={{ color: isLong ? 'var(--accent-green)' : 'var(--accent-red)', fontWeight: 600 }}>{isLong ? '▲ 做多' : '▼ 做空'}</td>
-                      <td style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 }}>
-                        <div>${(isEntry ? e.price : e.exitPrice ?? e.price)?.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
-                        <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400, marginTop: 2 }}>{isEntry ? '开仓均价' : '平仓均价'}</div>
-                      </td>
-                      <td style={{ fontSize: 12 }}>{e.qty}</td>
-                      <td>{isEntry && e.grade ? (<span style={{ fontWeight: 700, fontSize: 13, color: gradeColor }}>{e.grade}<span style={{ fontSize: 9, color: 'var(--text-muted)', marginLeft: 2 }}>{e.score ?? ''}</span></span>) : '—'}</td>
-                      <td>{isEntry && e.indicators ? (<div style={{ fontSize: 10, lineHeight: 1.5, color: 'var(--text-secondary)' }}><span>EMA {e.indicators.ema20.toFixed(0)}/{e.indicators.ema55.toFixed(0)}</span><span style={{ marginLeft: 6 }}>RSI {e.indicators.rsi.toFixed(0)}</span><br /><span>偏离 {e.indicators.deviation.toFixed(2)}%</span><span style={{ marginLeft: 6 }}>MACD {e.indicators.macdDif > e.indicators.macdDea ? '📈' : '📉'}</span></div>) : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
-                      <td>{!isEntry ? (<div><div style={{ fontWeight: 600, fontSize: 12, color: (e.pnl ?? 0) >= 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>{(e.pnl ?? 0) >= 0 ? '+' : ''}{(e.pnl ?? 0).toFixed(2)}</div><div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{e.exitReason}</div></div>) : (<span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{e.environment || ''}</span>)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        </>
       )}
 
       {/* ── 交易所原始 ── */}
@@ -189,7 +254,8 @@ export default function LogsPage() {
         <div className="card">
           <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <select className="form-select" value={symbol} onChange={e => { setSymbol(e.target.value); setLimit(100); }} style={{ width: 'auto', fontSize: 12, padding: '6px 32px 6px 12px', height: 'auto', cursor: 'pointer' }}>
+              <select className="form-select" value={symbol} onChange={e => { setSymbol(e.target.value); setLimit(100); }}
+                style={{ width: 'auto', fontSize: 12, padding: '6px 32px 6px 12px', height: 'auto', cursor: 'pointer' }}>
                 <option value="">全部币种</option>
                 {symbols.map(s => <option key={s} value={s}>{s.replace('USDT', '')}</option>)}
               </select>
