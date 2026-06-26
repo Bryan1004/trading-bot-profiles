@@ -3,6 +3,8 @@ export const dynamic = 'force-dynamic';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { isDemoMode, demoData } from '@/lib/demo-data';
+import { isLocalDevReq, mockCircuitBreaker } from '@/lib/local-mock';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 const EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
@@ -60,7 +62,17 @@ const MAX_LEVERAGE = 3;
 const MAX_MONTH_LOSS_PCT = 5;
 const DEFAULT_BUFFER_PCT = 14.5;
 
-export async function GET() {
+export async function GET(request: Request) {
+  // ── Local Dev Mock ──
+  if (isLocalDevReq(request)) {
+    return NextResponse.json(mockCircuitBreaker);
+  }
+
+  // ── Demo Mode ──
+  if (isDemoMode()) {
+    return NextResponse.json(demoData.circuitBreaker);
+  }
+
   try {
     const settings = readSettings();
     const { apiKey, apiSecret } = settings;
@@ -97,7 +109,7 @@ export async function GET() {
     const windowMs = 7 * 24 * 60 * 60 * 1000;
     const allClosedTrades: any[] = [];
     let currentEnd = Date.now();
-    for (let w = 0; w < 4; w++) {
+    for (let w = 0; w < 12; w++) {
       const segStart = currentEnd - windowMs + 60_000;
       const pnlRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', {
         category: 'linear', limit: '50',

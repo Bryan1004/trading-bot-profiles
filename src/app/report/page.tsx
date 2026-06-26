@@ -73,7 +73,7 @@ function exportCSV(report: ReportSummary) {
   const rows = report.trades.map(t => [
     t.orderId, t.symbol, t.side === 'Buy' ? '做多' : '做空', t.qty,
     t.avgEntryPrice, t.avgExitPrice,
-    t.closedPnl.toFixed(2), t.pnlPct.toFixed(2) + '%',
+    t.closedPnl.toFixed(4), t.pnlPct.toFixed(2) + '%',
     t.entryTime, t.exitTime,
     t.entryGrade, t.entryScore, `"${t.entrySummary}"`,
     `"${t.exitConditions.join('; ')}"`,
@@ -324,7 +324,7 @@ export default function ReportPage() {
                       {/* PnL */}
                       <div style={{ minWidth: 90, textAlign: 'right' }}>
                         <div style={{ fontWeight: 700, fontSize: 14, color: pnlPositive ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                          {pnlPositive ? '+' : ''}{t.closedPnl.toFixed(2)} U
+                          {pnlPositive ? '+' : ''}{t.closedPnl.toFixed(4)} U
                         </div>
                         <div style={{ fontSize: 11, color: pnlPositive ? 'var(--accent-green)' : 'var(--accent-red)' }}>
                           {t.pnlPct >= 0 ? '+' : ''}{t.pnlPct}%

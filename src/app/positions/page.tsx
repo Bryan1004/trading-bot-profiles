@@ -95,6 +95,9 @@ export default function PositionsPage() {
     return () => clearTimeout(timer);
   }, [fetchData, startDate, endDate]);
 
+  // PnL 颜色：>0 绿, <0 红, =0 灰
+  const pnlColor = (v: number) => v > 0 ? 'var(--accent-green)' : v < 0 ? 'var(--accent-red)' : 'var(--text-muted)';
+
   // ── 聚合计算 ──
   const { totalPnl, winCount, lossCount, winRate, profitFactor, bySymbol, dailyPnl } = useMemo(() => {
     if (!closedPositions.length) {
@@ -186,7 +189,7 @@ export default function PositionsPage() {
         <div className="card" style={{ marginBottom: 12 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 0 }}>
             {[
-              { label: '累计实现盈亏', value: `${totalPnl >= 0 ? '+' : ''}${totalPnl.toFixed(2)}`, color: totalPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', big: true },
+              { label: '累计实现盈亏', value: `${totalPnl >= 0 ? '+' : ''}${totalPnl.toFixed(4)}`, color: totalPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', big: true },
               { label: '总交易笔数', value: `${totalTrades}`, color: 'var(--text-primary)' },
               { label: '胜率', value: `${(winRate * 100).toFixed(1)}%`, color: winRate > 0.5 ? 'var(--accent-green)' : winRate > 0.3 ? '#f59e0b' : 'var(--accent-red)' },
               { label: '盈亏比', value: profitFactor === Infinity ? '∞' : profitFactor.toFixed(2), color: profitFactor > 1.5 ? 'var(--accent-green)' : profitFactor > 1 ? '#f59e0b' : 'var(--accent-red)' },
@@ -320,14 +323,14 @@ export default function PositionsPage() {
                       <div style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>USDT</div>
                     </td>
                     <td>{s.count}</td>
-                    <td style={{ color: s.longPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 }}>
-                      {s.longPnl >= 0 ? '+' : ''}{s.longPnl.toFixed(2)}
+                    <td style={{ color: pnlColor(s.longPnl), fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 }}>
+                      {s.longPnl >= 0 ? '+' : ''}{s.longPnl.toFixed(4)}
                     </td>
-                    <td style={{ color: s.shortPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 }}>
-                      {s.shortPnl >= 0 ? '+' : ''}{s.shortPnl.toFixed(2)}
+                    <td style={{ color: pnlColor(s.shortPnl), fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 }}>
+                      {s.shortPnl >= 0 ? '+' : ''}{s.shortPnl.toFixed(4)}
                     </td>
-                    <td style={{ color: s.totalPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', fontFamily: 'JetBrains Mono, monospace', fontSize: 13, fontWeight: 700 }}>
-                      {s.totalPnl >= 0 ? '+' : ''}{s.totalPnl.toFixed(2)}
+                    <td style={{ color: pnlColor(s.totalPnl), fontFamily: 'JetBrains Mono, monospace', fontSize: 13, fontWeight: 700 }}>
+                      {s.totalPnl >= 0 ? '+' : ''}{s.totalPnl.toFixed(4)}
                     </td>
                     <td>
                       <span style={{
@@ -370,7 +373,7 @@ export default function PositionsPage() {
                       cursor: 'pointer',
                       position: 'relative',
                     }}
-                      title={`${d.date}: ${d.pnl >= 0 ? '+' : ''}${d.pnl.toFixed(2)}`}
+                      title={`${d.date}: ${d.pnl >= 0 ? '+' : ''}${d.pnl.toFixed(4)}`}
                     >
                       <div style={{
                         position: 'absolute', bottom: '100%', left: '50%', transform: 'translateX(-50%)',
@@ -381,8 +384,8 @@ export default function PositionsPage() {
                       </div>
                     </div>
                     <div style={{
-                      fontSize: 9, color: 'var(--text-muted)', marginTop: 4, writingMode: 'vertical-lr',
-                      display: dailyPnl.length <= 7 ? 'block' : 'none',
+                      fontSize: 9, color: 'var(--text-muted)', marginTop: 4,
+                      whiteSpace: 'nowrap', textAlign: 'center',
                     }}>{d.date.slice(5)}</div>
                   </div>
                 );

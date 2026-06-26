@@ -6,8 +6,9 @@ import { usePathname } from 'next/navigation';
 const navItems = [
   { href: '/', icon: '🏠', label: '主页' },
   { href: '/positions', icon: '💼', label: '持仓' },
-  { href: '/logs', icon: '📝', label: '日志' },
-  { href: '/report', icon: '📋', label: '交易报告' },
+  { href: '/logs', icon: '📝', label: '交易记录' },
+  { href: '/quant-reports', icon: '📋', label: '量化分析' },
+  { href: '/issues', icon: '🐛', label: '问题追踪' },
   { href: '/backtest', icon: '📊', label: '回测' },
   { href: '/optimize', icon: '🔬', label: '优化' },
   { href: '/settings', icon: '⚙️', label: '设置' },

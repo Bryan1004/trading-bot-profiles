@@ -245,17 +245,14 @@ html, body {
   overflow-y: auto;
   padding: 24px;
   background: var(--bg-primary);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
 .main-content::-webkit-scrollbar {
-  width: 6px;
-}
-.main-content::-webkit-scrollbar-track {
-  background: transparent;
-}
-.main-content::-webkit-scrollbar-thumb {
-  background: var(--border-light);
-  border-radius: 3px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Page header */
@@ -1029,3 +1026,749 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 
+
+/* ========================================================================
+   QUANT REPORTS PAGE
+   ======================================================================== */
+
+.quant-layout {
+  display: flex;
+  gap: 20px;
+  height: calc(100dvh - 120px);
+}
+
+.quant-sidebar {
+  width: 240px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quant-date-search {
+  flex-shrink: 0;
+}
+
+.quant-search-input {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.quant-search-input:focus {
+  border-color: var(--accent-blue);
+}
+
+.quant-date-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+
+.quant-date-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.quant-date-list::-webkit-scrollbar-thumb {
+  background: var(--border-light);
+  border-radius: 2px;
+}
+
+.quant-date-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.15s;
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.quant-date-item:hover {
+  background: var(--bg-card);
+  border-color: var(--border);
+}
+
+.quant-date-item.active {
+  background: var(--accent-blue-dim);
+  border-color: rgba(59, 130, 246, 0.3);
+}
+
+.quant-date-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.quant-date-num {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.quant-date-weekday {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.quant-mode-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  letter-spacing: 0.3px;
+}
+
+.quant-date-preview {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 4px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quant-main {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.quant-main::-webkit-scrollbar {
+  width: 6px;
+}
+
+.quant-main::-webkit-scrollbar-thumb {
+  background: var(--border-light);
+  border-radius: 3px;
+}
+
+.quant-loading {
+  padding: 20px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.quant-loading-large {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 200px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.quant-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 300px;
+  color: var(--text-muted);
+}
+
+.quant-date-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 16px;
+}
+
+.quant-date-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.quant-mode-tag-large {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 5px;
+  letter-spacing: 0.3px;
+}
+
+.quant-report-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.quant-roles-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quant-role-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  transition: border-color 0.15s;
+}
+
+.quant-role-card:hover {
+  border-color: var(--border-light);
+}
+
+.quant-role-card.empty {
+  opacity: 0.5;
+}
+
+.quant-role-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s;
+}
+
+.quant-role-header:hover {
+  background: var(--bg-card-hover);
+}
+
+.quant-role-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.quant-role-icon {
+  font-size: 20px;
+  flex-shrink: 0;
+}
+
+.quant-role-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: block;
+}
+
+.quant-role-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: block;
+  margin-top: 1px;
+}
+
+.quant-role-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.quant-expand-btn {
+  font-size: 10px;
+  color: var(--text-muted);
+  transition: transform 0.2s;
+  display: inline-block;
+}
+
+.quant-expand-btn.expanded {
+  transform: rotate(90deg);
+}
+
+.quant-no-data {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.quant-file-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(120, 130, 160, 0.1);
+  color: var(--text-muted);
+  letter-spacing: 0.2px;
+}
+
+.quant-role-content {
+  border-top: 1px solid var(--border);
+  padding: 0;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.quant-role-preview {
+  border-top: 1px solid var(--border);
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(120, 130, 160, 0.03);
+}
+
+/* ─── 检查清单标记 ─── */
+.quant-role-checklist {
+  border-top: 1px solid var(--border);
+  padding: 6px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: rgba(120, 130, 160, 0.02);
+}
+.checklist-badge {
+  font-size: 11px;
+  padding: 2px 0;
+  border-radius: 0;
+  cursor: default;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none !important;
+}
+.checklist-badge.pass {
+  background: rgba(34, 197, 94, 0.1);
+}
+.checklist-badge.fail {
+  background: rgba(239, 68, 68, 0.12);
+  opacity: 1;
+}
+.checklist-badge.unknown {
+  background: rgba(120, 130, 160, 0.08);
+  opacity: 0.5;
+}
+
+.quant-markdown {
+  padding: 16px 20px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+.quant-markdown h2, .quant-markdown h3, .quant-markdown h4 {
+  color: var(--text-primary);
+  margin: 16px 0 8px;
+  font-weight: 600;
+}
+
+.quant-markdown h2 { font-size: 15px; }
+.quant-markdown h3 { font-size: 14px; }
+.quant-markdown h4 { font-size: 13px; color: var(--text-secondary); }
+
+.quant-markdown p {
+  margin-bottom: 8px;
+}
+
+.quant-markdown strong {
+  color: var(--text-primary);
+}
+
+.quant-markdown code {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  background: rgba(120, 130, 160, 0.1);
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: var(--accent-yellow);
+}
+
+.quant-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 12px;
+  font-size: 12px;
+}
+
+.quant-markdown table tr:first-child {
+  background: rgba(120, 130, 160, 0.08);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.quant-markdown table td {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+}
+
+.quant-markdown table tr:nth-child(even) td {
+  background: rgba(120, 130, 160, 0.04);
+}
+
+.quant-markdown li {
+  margin: 2px 0 2px 16px;
+  list-style: disc;
+}
+
+.quant-summary-section {
+  margin-top: 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.quant-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text-primary);
+  user-select: none;
+  transition: background 0.15s;
+}
+
+.quant-summary-header:hover {
+  background: var(--bg-card-hover);
+}
+
+/* ─── Issues 问题追踪页 ─── */
+.issues-table-wrap {
+  max-width: 1100px;
+  margin: 0 auto;
+}
+.issues-table {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.issues-table thead th {
+  background: var(--bg-elevated);
+}
+.issues-table .mono {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.issues-table .issues-date {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.issues-role-badge {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-blue);
+  background: rgba(59,130,246,0.08);
+  padding: 2px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.issues-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.issues-open-tag {
+  font-size: 11px;
+  color: var(--accent-red);
+  font-weight: 600;
+}
+.issues-resolved-tag {
+  font-size: 11px;
+  color: var(--accent-green);
+  font-weight: 600;
+  background: rgba(34,197,94,0.08);
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+.issue-resolved td {
+  opacity: 0.5;
+}
+
+@media (max-width: 1023px) {
+  .quant-layout {
+    flex-direction: column;
+    height: auto;
+  }
+  .quant-sidebar {
+    width: 100%;
+  }
+  .quant-date-list {
+    max-height: 200px;
+  }
+}
+
+/* ─── 角色概览栏 ─── */
+.role-overview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.role-overview-bar:hover {
+  border-color: var(--accent-blue);
+  background: var(--bg-card-hover);
+}
+.role-overview-icon {
+  font-size: 18px;
+  flex-shrink: 0;
+}
+.role-overview-text {
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+.role-overview-modes {
+  display: flex;
+  gap: 6px;
+  flex: 1;
+}
+.role-overview-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+.role-overview-tag.daily-tag {
+  background: rgba(59,130,246,0.12);
+  color: #60a5fa;
+  border: 1px solid rgba(59,130,246,0.25);
+}
+.role-overview-tag.optimize-tag {
+  background: rgba(139,92,246,0.12);
+  color: #a78bfa;
+  border: 1px solid rgba(139,92,246,0.25);
+}
+.role-overview-action {
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-light);
+  transition: all 0.15s;
+}
+.role-overview-bar:hover .role-overview-action {
+  color: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+/* ─── 角色配置弹窗 ─── */
+.role-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0,0,0,0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+}
+.role-modal {
+  width: 620px;
+  max-width: 94vw;
+  max-height: 85vh;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.4);
+}
+.role-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.role-modal-header h3 {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+}
+.role-modal-close {
+  margin-left: auto;
+  background: none;
+  border: 1px solid var(--border-light);
+  color: var(--text-muted);
+  font-size: 14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s;
+}
+.role-modal-close:hover {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border-color: var(--accent-red);
+}
+.role-modal-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.role-modal-body::-webkit-scrollbar {
+  width: 4px;
+}
+.role-modal-body::-webkit-scrollbar-thumb {
+  background: var(--border-light);
+  border-radius: 2px;
+}
+.role-mode-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.role-mode-title {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+.role-mode-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.role-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.15s;
+  user-select: none;
+}
+.role-item:hover {
+  border-color: var(--border-light);
+}
+.role-item-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.role-item-icon {
+  font-size: 18px;
+  flex-shrink: 0;
+}
+.role-item-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: block;
+}
+.role-item-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: block;
+  margin-top: 1px;
+}
+
+/* ─── Toggle 开关 ─── */
+.role-toggle {
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  cursor: pointer;
+  position: relative;
+  transition: background 0.2s;
+}
+.role-toggle.on {
+  background: var(--accent-blue);
+}
+.role-toggle.off {
+  background: var(--border-light);
+}
+.role-toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+}
+.role-toggle.on .role-toggle-knob {
+  transform: translateX(18px);
+}
+
+.role-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+}
+
+/* ─── 通用按钮 ─── */
+.btn {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 7px;
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s;
+}
+.btn-primary {
+  background: var(--accent-blue);
+  color: #fff;
+}
+.btn-primary:hover {
+  opacity: 0.9;
+}
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-outline {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-light);
+}
+.btn-outline:hover {
+  border-color: var(--text-muted);
+  color: var(--text-primary);
+}

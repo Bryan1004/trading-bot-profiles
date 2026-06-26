@@ -5,6 +5,8 @@ import path from 'path';
 import { fetchKlines, type Exchange } from '@/lib/klines';
 import { computeSignal } from '@/lib/strategy/signals';
 import { computeADX } from '@/lib/indicators';
+import { isDemoMode, demoData } from '@/lib/demo-data';
+import { isLocalDevReq, mockSignalOverview } from '@/lib/local-mock';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 
@@ -34,7 +36,17 @@ interface SignalOverview {
   lastUpdated: string;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  // ── Local Dev Mock ──
+  if (isLocalDevReq(request)) {
+    return NextResponse.json(mockSignalOverview);
+  }
+
+  // ── Demo Mode ──
+  if (isDemoMode()) {
+    return NextResponse.json({ symbols: demoData.signalOverview, interval: '4h', exchange: 'bybit' });
+  }
+
   try {
     const settings = readSettings();
     const symbols: string[] = settings.symbols || ['BTCUSDT'];

@@ -41,3 +41,19 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 app.log/config/
+
+# generated analysis
+.understand-anything/
+
+# runtime data (backups, generated files)
+/config/position_events.jsonl.backup-*
+/config/equity_history.jsonl
+/config/execution_failures.jsonl
+/config/rejected_signals.jsonl
+/config/signal_snapshots.jsonl
+/config/exit_notified.json
+/config/last_positions.json
+/config/checklist_config.json
+/config/issues_resolved.json
+/config/role_config.json
+/config/position_max_sizes.json

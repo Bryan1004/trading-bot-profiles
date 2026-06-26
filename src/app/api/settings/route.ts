@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 import fs from 'fs';
 import path from 'path';
+import { isDemoMode, demoData } from '@/lib/demo-data';
+import { isLocalDevReq, mockSettings as mockSettingsData } from '@/lib/local-mock';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 
@@ -25,7 +27,17 @@ function writeSettings(data: Record<string, unknown>) {
   fs.writeFileSync(SETTINGS_PATH, JSON.stringify(data, null, 2), 'utf-8');
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  // ── Local Dev Mock ──
+  if (isLocalDevReq(request)) {
+    return NextResponse.json(mockSettingsData);
+  }
+
+  // ── Demo Mode ──
+  if (isDemoMode()) {
+    return NextResponse.json(demoData.settings);
+  }
+
   const settings = readSettings();
   // Mask sensitive fields for GET response
   const safe = { ...settings };

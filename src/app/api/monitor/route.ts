@@ -13,6 +13,7 @@ const LAST_POS_PATH  = path.join(process.cwd(), 'config', 'last_positions.json')
 const EXIT_LOG_PATH  = path.join(process.cwd(), 'config', 'exit_notified.json');
 const SNAPSHOTS_PATH = path.join(process.cwd(), 'config', 'trade-snapshots.json');
 const SIGNAL_SNAP_PATH = path.join(process.cwd(), 'config', 'signal_snapshots.jsonl');
+const MAX_SIZE_PATH = path.join(process.cwd(), 'config', 'position_max_sizes.json');
 const POS_EVENTS_PATH = path.join(process.cwd(), 'config', 'position_events.jsonl');
 const EQUITY_HISTORY_PATH = path.join(process.cwd(), 'config', 'equity_history.jsonl');
 
@@ -130,6 +131,23 @@ function saveExitNotified(set: Set<string>) {
   } catch {}
 }
 
+// ── 跨重启持久化的最大仓位大小追踪 ──
+// key = "SYMBOL_Side" (e.g. "BTCUSDT_Buy")
+// value = maximum observed size for that position
+function readMaxSizes(): Record<string, number> {
+  try {
+    if (!fs.existsSync(MAX_SIZE_PATH)) return {};
+    return JSON.parse(fs.readFileSync(MAX_SIZE_PATH, 'utf-8'));
+  } catch { return {}; }
+}
+function saveMaxSizes(sizes: Record<string, number>) {
+  try {
+    const dir = path.dirname(MAX_SIZE_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(MAX_SIZE_PATH, JSON.stringify(sizes), 'utf-8');
+  } catch {}
+}
+
 // ── Detect and notify about positions closed externally ─────────────
 async function detectExits(settings: Record<string, any>, validUrl: string) {
   const { apiKey, apiSecret, tgToken, tgChatId, symbols: symList } = settings;
@@ -155,9 +173,126 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
 
   const lastPositions = readLastPositions();
   const notified = readExitNotified();
+  const maxSizes = readMaxSizes();
   const now = Date.now();
 
-    // Compare: find closed or partially closed positions
+    // Phase 1: check against persisted max sizes (survives restarts)
+    for (const curr of currentPositions) {
+      const maxKey = `${curr.symbol}_${curr.side}`;
+      const storedMax = maxSizes[maxKey] || 0;
+
+      // Update max if current size is larger (position grew or new position)
+      if (curr.size > storedMax * 1.001) {
+        maxSizes[maxKey] = curr.size;
+      }
+
+      // Detect partial close: current size < stored max
+      if (storedMax > 0 && curr.size < storedMax * 0.999) {
+        const closedQty = storedMax - curr.size;
+        const partialKey = `${curr.symbol}_${curr.side}_PARTIAL_${closedQty.toFixed(8)}`;
+        if (!notified.has(partialKey)) {
+          try {
+            const endTs = now;
+            const startTs = now - 7 * 24 * 60 * 60 * 1000;
+            const closedRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', {
+              category: 'linear', symbol: curr.symbol, limit: '10',
+              startTime: String(startTs), endTime: String(endTs),
+            });
+            let exitPnl = 0;
+            let exitPrice = curr.markPrice || 0;
+            let exitType = '部分平仓';
+            if (closedRes.retCode === 0 && closedRes.result?.list?.length) {
+              const match = findMatchingClosedTrade(closedRes.result.list, curr.side, closedQty);
+              if (match.avgExitPrice > 0) {
+                exitPnl = match.closedPnl;
+                exitPrice = match.avgExitPrice;
+                exitType = match.orderType === 'Market' ? '止损/TS' : '部分止盈';
+              }
+            }
+            const isLong = curr.side === 'Buy';
+            const side = isLong ? 'LONG' : 'SHORT';
+            const estPnlPct = curr.avgPrice > 0 ? ((exitPrice - curr.avgPrice) / curr.avgPrice) * 100 * (isLong ? 1 : -1) : 0;
+            try {
+              const dir = path.dirname(POS_EVENTS_PATH);
+              if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+              const exitEntry = JSON.stringify({
+                eventType: 'exit',
+                timestamp: new Date().toISOString(),
+                symbol: curr.symbol, side,
+                entryPrice: curr.avgPrice, exitPrice,
+                qty: closedQty, pnl: exitPnl, pnlPct: estPnlPct,
+                exitReason: exitType,
+                partial: true,
+                environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+              }) + '\n';
+              fs.appendFileSync(POS_EVENTS_PATH, exitEntry, 'utf-8');
+              console.log(`[PosEvent] Max-size partial exit: ${curr.symbol} ${closedQty} @ ${exitPrice}`);
+            } catch (peErr) {
+              console.error('[PosEvent] Failed to write max-size partial exit:', peErr);
+            }
+            notified.add(partialKey);
+          } catch (e: any) {
+            console.error(`[Monitor Exit] Error on max-size partial for ${curr.symbol}:`, e.message);
+          }
+        }
+        // Update max to current after processing partial close
+        maxSizes[maxKey] = curr.size;
+      }
+    }
+
+    // Phase 2: detect fully closed positions (in maxSizes but not in currentPositions)
+    for (const [maxKey, storedMax] of Object.entries(maxSizes)) {
+      if (storedMax <= 0) continue;
+      const [sym, side] = maxKey.split('_');
+      const stillOpen = currentPositions.find(p => p.symbol === sym && p.side === side);
+      if (stillOpen) continue; // still open, skip
+
+      const fullKey = `${sym}_${side}_FULL_${storedMax.toFixed(8)}`;
+      if (notified.has(fullKey)) continue;
+
+      try {
+        const endTs = now;
+        const startTs = now - 7 * 24 * 60 * 60 * 1000;
+        const closedRes = await requestBybit(validUrl, apiKey, apiSecret, 'GET', '/v5/position/closed-pnl', {
+          category: 'linear', symbol: sym, limit: '10',
+          startTime: String(startTs), endTime: String(endTs),
+        });
+        let exitPnl = 0, exitPrice = 0;
+        if (closedRes.retCode === 0 && closedRes.result?.list?.length) {
+          const match = findMatchingClosedTrade(closedRes.result.list, side, storedMax);
+          exitPnl = match.closedPnl;
+          exitPrice = match.avgExitPrice;
+        }
+        try {
+          const dir = path.dirname(POS_EVENTS_PATH);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          const exitEntry = JSON.stringify({
+            eventType: 'exit',
+            timestamp: new Date().toISOString(),
+            symbol: sym,
+            side: side === 'Buy' ? 'LONG' : 'SHORT',
+            entryPrice: 0, exitPrice,
+            qty: storedMax, pnl: exitPnl, pnlPct: 0,
+            exitReason: '由 max-size 检测到的完整平仓',
+            partial: false,
+            environment: validUrl.includes('demo') ? '[DEMO]' : '[LIVE]',
+          }) + '\n';
+          fs.appendFileSync(POS_EVENTS_PATH, exitEntry, 'utf-8');
+          console.log(`[PosEvent] Max-size full exit: ${sym} ${storedMax} @ ${exitPrice}`);
+        } catch (peErr) {
+          console.error('[PosEvent] Failed to write max-size full exit:', peErr);
+        }
+        notified.add(fullKey);
+        // Remove from maxSizes since position is now closed
+        delete maxSizes[maxKey];
+      } catch (e: any) {
+        console.error(`[Monitor Exit] Error on max-size full exit for ${sym}:`, e.message);
+      }
+    }
+
+    saveMaxSizes(maxSizes);
+
+    // Phase 3: original lastPositions-based comparison (for backwards compat)
     for (const last of lastPositions) {
       const stillOpen = currentPositions.find(p => p.symbol === last.symbol && p.size > 0);
       if (stillOpen) {
@@ -180,10 +315,12 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
           let exitPrice = stillOpen.markPrice || 0;
           let exitType = '部分平仓';
           if (closedRes.retCode === 0 && closedRes.result?.list?.length) {
-            const recent = closedRes.result.list[0];
-            exitPnl = parseFloat(recent.closedPnl || '0');
-            exitPrice = parseFloat(recent.avgExitPrice || '0') || exitPrice;
-            exitType = recent.orderType === 'Market' ? '止损/TS' : '部分止盈';
+            const match = findMatchingClosedTrade(closedRes.result.list, last.side, closedQty);
+            if (match.avgExitPrice > 0) {
+              exitPnl = match.closedPnl;
+              exitPrice = match.avgExitPrice;
+              exitType = match.orderType === 'Market' ? '止损/TS' : '部分止盈';
+            }
           }
           const isLong = last.side === 'Buy';
           const side = isLong ? 'LONG' : 'SHORT';
@@ -217,6 +354,13 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
       const notifyKey = `${last.symbol}_${last.side}_${last.size}`;
       if (notified.has(notifyKey)) continue;
 
+      // ── 避免重复: 如果 Phase 2 (max-size) 已处理完整平仓，跳过 Phase 3 ──
+      const phase2FullKey = `${last.symbol}_${last.side}_FULL_${last.size.toFixed(8)}`;
+      if (notified.has(phase2FullKey)) {
+        console.log(`[Monitor Exit] Skip Phase 3 duplicate: ${last.symbol} full close already logged by Phase 2`);
+        continue;
+      }
+
       // Fetch closed PnL to get real data
       try {
         const endTs = now;
@@ -231,10 +375,10 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
         let exitType = '未知';
 
         if (closedRes.retCode === 0 && closedRes.result?.list?.length) {
-          const recent = closedRes.result.list[0]; // most recent
-          exitPnl = parseFloat(recent.closedPnl || '0');
-          exitPrice = parseFloat(recent.avgExitPrice || '0');
-          exitType = recent.orderType === 'Market' ? '止损/TS' : '部分止盈';
+          const match = findMatchingClosedTrade(closedRes.result.list, last.side, last.size);
+          exitPnl = match.closedPnl;
+          exitPrice = match.avgExitPrice;
+          exitType = match.orderType === 'Market' ? '止损/TS' : '部分止盈';
         }
 
         const isLong = last.side === 'Buy';
@@ -365,6 +509,35 @@ async function detectExits(settings: Record<string, any>, validUrl: string) {
 
   // Update last positions
   saveLastPositions(currentPositions);
+}
+
+// ── Find matching trade from closed-pnl list ──────────────────────
+// Bybit closed-pnl sorts by createdTime (entry time) DESC, but we need
+// the most recently CLOSED trade. Filter by direction + qty, then sort
+// by updatedTime (close time) DESC to find the correct trade.
+function findMatchingClosedTrade(
+  list: any[],
+  positionSide: string,
+  expectedQty: number
+): { closedPnl: number; avgExitPrice: number; orderType?: string } {
+  const closingSide = positionSide === 'Buy' ? 'Sell' : 'Buy';
+  const candidates = list
+    .filter((t: any) => {
+      if (t.side !== closingSide) return false;
+      const qty = parseFloat(t.qty || '0');
+      if (qty <= 0) return false;
+      const ratio = qty / expectedQty;
+      return ratio >= 0.8 && ratio <= 1.2;
+    })
+    .sort((a: any, b: any) => parseInt(b.updatedTime) - parseInt(a.updatedTime));
+  if (candidates.length > 0) {
+    return {
+      closedPnl: parseFloat(candidates[0].closedPnl || '0'),
+      avgExitPrice: parseFloat(candidates[0].avgExitPrice || '0'),
+      orderType: candidates[0].orderType,
+    };
+  }
+  return { closedPnl: 0, avgExitPrice: 0 };
 }
 
 // ── Main ────────────────────────────────────────────────────────────

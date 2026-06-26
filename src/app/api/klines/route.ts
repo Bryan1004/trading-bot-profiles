@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isDemoMode, demoData } from '@/lib/demo-data';
+import { isLocalDevReq, getMockKlines } from '@/lib/local-mock';
 
 const BYBIT_INTERVAL_MAP: Record<string, string> = {
   '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30',
@@ -109,6 +111,30 @@ async function fetchRange(
 // ── API Handler ───────────────────────────────────────────────────────────────
 
 export async function GET(request: NextRequest) {
+  // ── Local Dev Mock ──
+  if (isLocalDevReq(request)) {
+    const { searchParams } = new URL(request.url);
+    const symbol = searchParams.get('symbol') || 'BTCUSDT';
+    const interval = searchParams.get('interval') || '4h';
+    const limit = Math.min(parseInt(searchParams.get('limit') || '500'), 1000);
+    const candles = getMockKlines(symbol, interval, limit);
+    return NextResponse.json(candles.map(c => ({
+      time: c[0], open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5],
+    })));
+  }
+
+  // ── Demo Mode ──
+  if (isDemoMode()) {
+    const { searchParams } = new URL(request.url);
+    const symbol = searchParams.get('symbol') || 'BTCUSDT';
+    const interval = searchParams.get('interval') || '4h';
+    const limit = Math.min(parseInt(searchParams.get('limit') || '500'), 1000);
+    const candles = demoData.klines(symbol, interval, limit);
+    return NextResponse.json(candles.map(c => ({
+      time: c[0], open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5],
+    })));
+  }
+
   const { searchParams } = new URL(request.url);
   const exchange = searchParams.get('exchange') || 'bybit';
   const symbol = searchParams.get('symbol') || 'BTCUSDT';

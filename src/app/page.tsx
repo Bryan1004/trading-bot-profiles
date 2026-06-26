@@ -83,7 +83,10 @@ export default function HomePage() {
   const [balance, setBalance]         = useState<BalanceData | null>(globalCache.dashboardBalance || null);
   const [balanceError, setBalanceError]     = useState('');
   const [balanceLoading, setBalanceLoading] = useState(!globalCache.dashboardLoaded);
-  const [showBalance, setShowBalance]       = useState(globalCache.dashboardShowBalance !== undefined ? globalCache.dashboardShowBalance : true);
+  const [showBalance, setShowBalance]       = useState(() => {
+    const saved = typeof window !== 'undefined' && localStorage.getItem('dash_showBalance');
+    return saved !== null ? saved === 'true' : true;
+  });
   const [toggleLoading, setToggleLoading]   = useState(false);
   const [toggleError, setToggleError]       = useState('');
   const [closeAllLoading, setCloseAllLoading] = useState(false);
@@ -92,6 +95,8 @@ export default function HomePage() {
   const [realTradesLoaded, setRealTradesLoaded] = useState(globalCache.realTradesLoaded || false);
   const [circuitBreaker, setCircuitBreaker]     = useState<any>(globalCache.circuitBreaker || null);
   const [overviewData, setOverviewData]         = useState<any[]>(globalCache.signalOverview || []);
+  const overviewRef = useRef<any[]>(overviewData);
+  overviewRef.current = overviewData;
   const [overviewLoading, setOverviewLoading]   = useState(false);
   const lastExecRef                 = useRef<number>(globalCache.lastExecTime || 0);
 
@@ -266,7 +271,7 @@ export default function HomePage() {
       const macdDea  = dea[last];
 
       // ── 信号由 /api/signal-overview 统一提供（前端不再重复计算） ──
-      const overview = overviewData.find((s: any) => s.symbol === symbol);
+      const overview = overviewRef.current.find((s: any) => s.symbol === symbol);
       if (overview) {
         const conditions = [
           { label: `EMA20 (${overview.ema20.toFixed(0)}) > EMA55 (${overview.ema55.toFixed(0)}) — 多头排列`, met: overview.bullTrend },
@@ -519,8 +524,8 @@ export default function HomePage() {
       </div>
 
       {/* ── 余额卡片 ── */}
-      <div className="card" style={{ marginBottom: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: showBalance ? 14 : 0 }}>
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>💼 钱包余额</span>
             {balance && (
@@ -539,7 +544,11 @@ export default function HomePage() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {balanceError && <span style={{ fontSize: 11, color: 'var(--accent-red)' }}>⚠ {balanceError}</span>}
             <button
-              onClick={() => setShowBalance((v: boolean) => !v)}
+              onClick={() => setShowBalance((v: boolean) => {
+                const next = !v;
+                localStorage.setItem('dash_showBalance', String(next));
+                return next;
+              })}
               style={{ background: 'none', border: '1px solid var(--border)', borderRadius: 6, padding: '4px 8px', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}
             >
               {showBalance ? <EyeOpen /> : <EyeOff />}
@@ -548,50 +557,30 @@ export default function HomePage() {
           </div>
         </div>
 
-        {showBalance && (
-          balance ? (
-            <div>
-              {/* 总览行 */}
-              <div className="resp-gridBox-3" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 14 }}>
-                {[
-                  { label: '总净值 (USDT)', value: `$${balance.totalEquity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
-                  { label: '钱包余额 (USDT)', value: `$${balance.totalWalletBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
-                  { 
-                    label: '未实现盈亏', 
-                    value: `${balance.totalUnrealisedPnl > 0 ? '+' : ''}$${balance.totalUnrealisedPnl.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 
-                    color: balance.totalUnrealisedPnl > 0 ? 'var(--accent-green)' : balance.totalUnrealisedPnl < 0 ? 'var(--accent-red)' : 'var(--text-muted)' 
-                  },
-                ].map(({ label, value, color }) => (
-                  <div key={label} style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>{label}</div>
-                    <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: color ?? 'var(--text-primary)' }}>{value}</div>
-                  </div>
-                ))}
-              </div>
-              {/* 各币种 */}
-              {balance.coins.length > 0 && (
-                <div style={{ overflowX: 'auto' }}>
-                  <table className="data-table">
-                    <thead><tr><th>币种</th><th>余额</th><th>净值</th><th>USD 估值</th></tr></thead>
-                    <tbody>
-                      {balance.coins.map(c => (
-                        <tr key={c.coin}>
-                          <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{c.coin}</td>
-                          <td>{c.walletBalance.toFixed(4)}</td>
-                          <td>{c.equity.toFixed(4)}</td>
-                          <td className="td-primary">${c.usdValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+        {balance ? (
+          <div>
+            {/* 总览行 */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+              {[
+                { label: '总净值 (USDT)', value: showBalance ? `$${balance.totalEquity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '$ ***' },
+                { label: '钱包余额 (USDT)', value: showBalance ? `$${balance.totalWalletBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '$ ***' },
+                { 
+                  label: '未实现盈亏', 
+                  value: showBalance ? `${balance.totalUnrealisedPnl > 0 ? '+' : ''}$${balance.totalUnrealisedPnl.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '***', 
+                  color: showBalance ? (balance.totalUnrealisedPnl > 0 ? 'var(--accent-green)' : balance.totalUnrealisedPnl < 0 ? 'var(--accent-red)' : 'var(--text-muted)') : 'var(--text-muted)'
+                },
+              ].map(({ label, value, color }) => (
+                <div key={label} style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4, whiteSpace: 'nowrap' }}>{label}</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: color ?? 'var(--text-primary)' }}>{value}</div>
                 </div>
-              )}
+              ))}
             </div>
-          ) : (
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '8px 0' }}>
-              {balanceError ? balanceError : '加载中...'}
-            </div>
-          )
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '8px 0' }}>
+            {balanceError || '加载中...'}
+          </div>
         )}
       </div>
 
@@ -691,7 +680,7 @@ export default function HomePage() {
                 <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>📉 今日PnL</div>
                   <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.dailyLossTriggered ? 'var(--accent-red)' : (circuitBreaker.todayPnL > 0 ? 'var(--accent-green)' : circuitBreaker.todayPnL < 0 ? 'var(--accent-red)' : 'var(--text-muted)') }}>
-                    {circuitBreaker.todayPnL >= 0 ? '+' : ''}{circuitBreaker.todayPnL.toFixed(2)} USDT
+                    {circuitBreaker.todayPnL >= 0 ? '+' : ''}{circuitBreaker.todayPnL.toFixed(4)} USDT
                   </div>
                   <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
                     <div style={{
@@ -721,7 +710,7 @@ export default function HomePage() {
                 <div style={{ background: 'var(--bg-hover)', borderRadius: 8, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>📊 30日PnL</div>
                   <div style={{ fontSize: 15, fontWeight: 700, fontFamily: 'JetBrains Mono, monospace', color: circuitBreaker.monthLossTriggered ? 'var(--accent-red)' : (circuitBreaker.monthPnL > 0 ? 'var(--accent-green)' : circuitBreaker.monthPnL < 0 ? 'var(--accent-red)' : 'var(--text-muted)') }}>
-                    {circuitBreaker.monthPnL >= 0 ? '+' : ''}{circuitBreaker.monthPnL.toFixed(2)} USDT
+                    {circuitBreaker.monthPnL >= 0 ? '+' : ''}{circuitBreaker.monthPnL.toFixed(4)} USDT
                   </div>
                   <div style={{ marginTop: 4, height: 4, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}>
                     <div style={{

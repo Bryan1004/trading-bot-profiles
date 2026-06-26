@@ -3,8 +3,12 @@ export const dynamic = 'force-dynamic';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { isDemoMode, demoData } from '@/lib/demo-data';
+import { isLocalDevReq, mockActivePositions, mockClosedPositions } from '@/lib/local-mock';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
+
+// ... (rest unchanged)
 
 function readSettings(): Record<string, string> {
   try {
@@ -39,6 +43,34 @@ async function fetchBybit(baseUrl: string, apiKey: string, apiSecret: string, en
 const INVALID_KEY_CODES = new Set([10003, 10004, 33004]);
 
 export async function GET(req: Request) {
+  // ── Local Dev Mock ──
+  if (isLocalDevReq(req)) {
+    const url = new URL(req.url);
+    const symbol = url.searchParams.get('symbol') ?? '';
+    const closedPnl = symbol
+      ? mockClosedPositions.filter(p => p.symbol === symbol)
+      : mockClosedPositions;
+    return NextResponse.json({
+      environment: 'MOCK',
+      activePositions: mockActivePositions,
+      closedPositions: closedPnl,
+    });
+  }
+
+  // ── Demo Mode: return mock data when DEMO_MODE=true ──
+  if (isDemoMode()) {
+    const url = new URL(req.url);
+    const symbol = url.searchParams.get('symbol') ?? '';
+    const closedPnl = symbol
+      ? demoData.closedPnl.filter(p => p.symbol === symbol)
+      : demoData.closedPnl;
+    return NextResponse.json({
+      environment: 'DEMO',
+      activePositions: demoData.activePositions,
+      closedPositions: closedPnl,
+    });
+  }
+
   const settings  = readSettings();
   const apiKey    = settings.apiKey;
   const apiSecret = settings.apiSecret;
@@ -75,7 +107,31 @@ export async function GET(req: Request) {
       }
 
       const posList = (posJson.result?.list as any[]) || [];
-      const activePositions = posList.filter(p => parseFloat(p.size) > 0).map(p => ({
+
+      // ── 从 position_events.jsonl 读取真实入口时间（Bybit Demo 可能返回历史仓位的旧时间）──
+      const entryTimes: Record<string, number> = {}; // key: "SYMBOL:SIDE_NORM"
+      const normSide = (s: string) => s === 'Sell' ? 'SHORT' : s === 'Buy' ? 'LONG' : s.toUpperCase();
+      try {
+        const eventsPath = path.join(process.cwd(), 'config', 'position_events.jsonl');
+        if (fs.existsSync(eventsPath)) {
+          const lines = fs.readFileSync(eventsPath, 'utf-8').trim().split('\n');
+          for (const line of lines) {
+            try {
+              const evt = JSON.parse(line);
+              if (evt.eventType === 'entry' && evt.symbol && evt.side && evt.timestamp) {
+                const key = `${evt.symbol}:${evt.side.toUpperCase()}`;
+                const ts = new Date(evt.timestamp).getTime();
+                if (!entryTimes[key] || ts > entryTimes[key]) entryTimes[key] = ts;
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+
+      const activePositions = posList.filter(p => parseFloat(p.size) > 0).map(p => {
+        const entryKey = `${p.symbol}:${normSide(p.side)}`;
+        const realCreatedTime = entryTimes[entryKey] || parseInt(p.createdTime);
+        return {
         symbol:        p.symbol,
         side:          p.side,
         size:          parseFloat(p.size),
@@ -88,8 +144,8 @@ export async function GET(req: Request) {
         takeProfit:    parseFloat(p.takeProfit || '0'),
         trailingStop:  parseFloat(p.trailingStop || '0'),
         activePrice:   parseFloat(p.activePrice || '0'),
-        createdTime:   parseInt(p.createdTime),
-      }));
+        createdTime:   realCreatedTime,
+      }});
 
       // ── 2. 平仓记录：分窗口拉取（默认4个窗口≈28天，可通过 startTime/endTime 自定义）──
       const windowMs   = 7 * 24 * 60 * 60 * 1000;
@@ -115,7 +171,7 @@ export async function GET(req: Request) {
       } else {
         // 默认：固定 4 个 7 天窗口（约 28 天）
         let endTime = Date.now();
-        for (let w = 0; w < 4; w++) {
+        for (let w = 0; w < 12; w++) {
           const startTime = endTime - windowMs + 60_000;
           const paramsClosed: Record<string, string> = {
             category: 'linear', limit: '50',
@@ -166,7 +222,7 @@ export async function GET(req: Request) {
             updatedTime:   parseInt(p.updatedTime),
           };
         })
-        .sort((a: any, b: any) => b.updatedTime - a.updatedTime);
+        .sort((a: any, b: any) => b.createdTime - a.createdTime);
 
       return NextResponse.json({
         environment: label,

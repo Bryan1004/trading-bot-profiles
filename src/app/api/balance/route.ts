@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { isLocalDevReq, mockBalance } from '@/lib/local-mock';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 
@@ -48,7 +49,12 @@ async function fetchBybitBalance(baseUrl: string, apiKey: string, apiSecret: str
 // Bybit 错误码：API Key 无效类
 const INVALID_KEY_CODES = new Set([10003, 10004, 33004]);
 
-export async function GET() {
+export async function GET(request: Request) {
+  // ── Local Dev Mock ──
+  if (isLocalDevReq(request)) {
+    return NextResponse.json(mockBalance);
+  }
+
   const settings  = readSettings();
   const apiKey    = settings.apiKey;
   const apiSecret = settings.apiSecret;

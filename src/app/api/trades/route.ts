@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { isDemoMode, demoData } from '@/lib/demo-data';
+import { isLocalDevReq, mockExecutions } from '@/lib/local-mock';
 
 const SETTINGS_PATH = path.join(process.cwd(), 'config', 'settings.json');
 
@@ -38,6 +40,27 @@ async function fetchBybit(baseUrl: string, apiKey: string, apiSecret: string, en
 const INVALID_KEY_CODES = new Set([10003, 10004, 33004]);
 
 export async function GET(req: Request) {
+  // ── Local Dev Mock ──
+  if (isLocalDevReq(req)) {
+    const url = new URL(req.url);
+    const symbol = url.searchParams.get('symbol') ?? '';
+    const execs = symbol
+      ? mockExecutions.filter(e => e.symbol === symbol)
+      : mockExecutions;
+    return NextResponse.json({ environment: 'MOCK', executions: execs });
+  }
+
+  // ── Demo Mode ──
+  if (isDemoMode()) {
+    const url = new URL(req.url);
+    const symbol = url.searchParams.get('symbol') ?? '';
+    const execs = demoData.executions(symbol || undefined);
+    return NextResponse.json({
+      environment: 'DEMO',
+      executions: execs,
+    });
+  }
+
   const settings  = readSettings();
   const apiKey    = settings.apiKey;
   const apiSecret = settings.apiSecret;
@@ -71,7 +94,7 @@ export async function GET(req: Request) {
         const windowMs = 7 * 24 * 60 * 60 * 1000;
         let endTime = Date.now();
 
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < 12; i++) {
           const startTime = endTime - windowMs + 60000;
           const params: Record<string, string> = {
             category: 'linear',
